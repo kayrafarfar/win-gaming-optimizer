@@ -9,7 +9,7 @@ Harici bağımlılık gerektirmeyen Windows masaüstü uygulaması ve CLI, **8 k
 - **Harici Kütüphane Gerektirmez:** Yalnızca Python standart kütüphanesini kullanır.
 - **Otomatik Dil Algılama:** Windows sistem diline göre otomatik **Türkçe** veya **İngilizce** açılır (`--lang tr` / `--lang en` ile zorlanabilir).
 - **8 Kategoride 61 Ayar Kontrolü:**
-  1. **Ekran ve GPU:** MUX/dGPU durumu, Yenileme Hızı, HAGS, Pencere İçi Oyun Optimizasyonu, VRR, MPO tarayıcı takılma düzeltmesi, oyun/tarayıcı yüksek performans GPU ataması, TEMP & Shader önbellek temizliği.
+  1. **Ekran ve GPU:** MUX/dGPU durumu, Yenileme Hızı, HAGS, birleşik Pencere İçi Oyun / VRR tercihleri, MPO durumu, oyun/tarayıcı yüksek performans GPU ataması, TEMP & Shader önbellek temizliği.
   2. **Güç ve İşlemci Yönetimi:** Güç planı, İşlemci Min/Max durumu, Core Parking, Turbo Boost, Soğutma İlkesi, USB Seçmeli Askıya Alma, `Win32PrioritySeparation`, Power Throttling, Sistem Tepkiselliği.
   3. **Oyun ve Multimedya Önceliği:** Arka plan GameDVR kaydı, Xbox Game Bar yakalama katmanı, Tam Ekran İyileştirmeleri, MMCSS GPU/CPU/SFIO öncelikleri.
   4. **Fare, Klavye ve Giriş Gecikmesi:** 1:1 Raw Fare (ivme kapatma), Fare/Klavye veri kuyruğu boyutu, Yapışkan/Filtre/Geçiş tuşları kısayolları, Global Zamanlayıcı Çözünürlüğü (`0.5ms/1ms`), Dynamic Tick kapatma.
@@ -18,6 +18,7 @@ Harici bağımlılık gerektirmeyen Windows masaüstü uygulaması ve CLI, **8 k
   7. **Masaüstü ve Görsel Efektler:** Saydamlık efektleri, En İyi Performans modu, Pencere animasyonları, Görev Çubuğu Araçları (Widgets), Menü açılış gecikmesi.
   8. **Arka Plan, Telemetri ve Güvenlik:** Arka plan UWP uygulamaları, `DiagTrack`, `dmwappushservice`, `WerSvc`, `WSearch`, Reklam Kimliği, VBS / Bellek Bütünlüğü (FACEIT/Valorant uyarılı).
 - **Donanıma duyarlı raporlama:** CPU, GPU, RAM ve Windows sürümünü gösterir; CS2 çalıştırılabilir dosyasını Steam kitaplıklarında arar.
+- **Yerelleştirmeden bağımsız güç denetimi:** Etkin güç planı GUID'lerini ve priz değerlerini yerelleştirilmiş `powercfg` çıktısını ayrıştırmak yerine Windows Power Profile API'siyle okur. Kayıt defteri okuma hataları, bulunmayan değerler ve gerçek değerler ayrı raporlanır.
 - **Geri alınabilir değişiklikler:** Önceki kayıt defteri değerleri `%LOCALAPPDATA%\WinOptimizer\changes.json` dosyasına kaydedilir. Geri alma öncesinde mevcut değerin hâlâ aracın uyguladığı değer olduğu doğrulanır.
 - **Otomatik başlangıç yok:** Yönetici yetkili görev oluşturmaz ve oturum açılışında ayarları sessizce yeniden uygulamaz. Başlatıcı yönetici izni istemez.
 - **Temkinli varsayılanlar:** Güç sınırları, çekirdek park etme, USB askıya alma, MMCSS, Nagle/TCP, DNS, zamanlayıcı, güvenlik, servis ve dosya sistemi ayarları etkileri senaryoya bağlı, belirsiz veya riskli olduğu için yalnızca bilgi olarak gösterilir.
@@ -40,11 +41,11 @@ Harici bağımlılık gerektirmeyen Windows masaüstü uygulaması ve CLI, **8 k
 
 - **Varsayılan:** Değişiklik seçmez.
 - **Dengeli:** Arka plan GameDVR kaydını kapatmayı seçer.
-- **Oyun:** Pencere İçi Oyun Optimizasyonu, VRR, algılanan CS2 yüksek performans GPU tercihi ve arka plan yakalama kapatma seçeneklerini seçer.
+- **Oyun:** Birleşik, isteğe bağlı Pencere İçi Oyun / VRR tercihini, algılanan CS2 yüksek performans GPU tercihini ve arka plan yakalama kapatma seçeneklerini seçer.
 - **Rekabetçi Oyun:** CS2 yüksek performans GPU tercihi ve yakalama kapatma seçeneklerini seçer; kanıtlanmamış ağ/zamanlayıcı ayarlarını uygulamaz.
 - **CS2:** Yalnızca algılanan CS2 yüksek performans GPU tercihini seçer.
 
-Bunlar FPS artışı garantisi değil, kolaylık profilleridir. Seçilen ayarları gözden geçirip ayrıca uygulayın.
+Bunlar FPS artışı garantisi değil, kolaylık profilleridir. Pencere İçi Oyun / VRR etkileri GPU, ekran, sürücü ve oyuna bağlıdır; iki bayrak aynı kayıt defteri değerini paylaşır ve yalnızca açıkça seçildiğinde birlikte uygulanır. Seçilen ayarları gözden geçirip ayrıca uygulayın.
 
 ### Performans karşılaştırması
 
@@ -60,7 +61,7 @@ Tarama tamamlandıktan sonra:
 
 ## Güvenlik ve Geri Alma
 
-- Eski sürümler `WinOptimizer_Persist` görevini oluşturmuş olabilir. Bu sürüm ayarları sessizce uygulamaz; eski bir görev kaldıysa Windows Görev Zamanlayıcı'dan kaldırın.
+- **Başlangıç görevi:** Güncel sürümler `WinOptimizer_Persist` görevini oluşturmaz veya yeniden oluşturmaz ve ayarları sessizce tekrar uygulamaz. Eski sürümden kalan görev otomatik kaldırılmaz; varsa Windows Görev Zamanlayıcı'da inceleyip kaldırın.
 - Geri alma yalnızca bu aracın değiştirdiği kayıt defteri değerlerini kapsar. Eski PowerShell betikleriyle yapılan işlemleri, silinen dosya/paketleri veya başka uygulamaların sonradan yaptığı değişiklikleri geri alamaz.
 - VBS / Bellek Bütünlüğü korumalarını, ayrı ve iyi anlaşılmış bir nedeniniz yoksa açık tutun. Hile koruma yazılımlarıyla uyumluluk bu ayarlara bağlı olabilir.
 - Sağlanan eski PowerShell betikleri doğrudan çalıştırılmaz veya kopyalanmaz; yedeksiz güç, servis, ağ ve temizlik değişiklikleri yapıyorlardı. Yalnızca GPU rehberi ve CS2 kitaplık algılama yaklaşımı uyarlandı.

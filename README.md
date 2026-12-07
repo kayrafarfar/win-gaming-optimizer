@@ -9,7 +9,7 @@ A zero-dependency Windows desktop app and CLI that audits **61 Windows 10/11 per
 - **Zero External Dependencies:** Uses only the Python standard library (`ctypes`, `winreg`, `subprocess`, `json`, `re`).
 - **Auto Language Detection:** Automatically runs in **English** or **Turkish** based on your Windows UI language, or force a language with `--lang en` / `--lang tr`.
 - **61 Audited Settings Across 8 Categories:**
-  1. **Display & GPU:** MUX/dGPU status, Refresh Rate, HAGS, Windowed Game Optimizations, VRR Optimization, MPO stutter fix, High-Performance GPU app assignments, Chrome Hardware Acceleration, TEMP & Shader Cache cleanup.
+  1. **Display & GPU:** MUX/dGPU status, Refresh Rate, HAGS, combined Windowed Game / VRR preferences, MPO status, High-Performance GPU app assignments, Chrome Hardware Acceleration, TEMP & Shader Cache cleanup.
   2. **Power & CPU Management:** Power plan check, Min/Max Processor State, Core Parking, Turbo Boost mode, Cooling Policy, USB Selective Suspend, `Win32PrioritySeparation`, Power Throttling, System Responsiveness.
   3. **Gaming & Multimedia Priority:** Background GameDVR, Xbox Game Bar capture overlay, Fullscreen Optimizations policy, MMCSS GPU/CPU/SFIO priorities.
   4. **Mouse, Keyboard & Input Latency:** 1:1 Raw Mouse input (disables pointer acceleration), Mouse & Keyboard data queue sizes, Sticky/Filter/Toggle Keys hotkeys, Global Timer Resolution (`0.5ms/1ms`), Dynamic Tick disable.
@@ -18,6 +18,7 @@ A zero-dependency Windows desktop app and CLI that audits **61 Windows 10/11 per
   7. **Desktop & Visual Effects:** Transparency effects, Best Performance visual mode, Minimize/Maximize animations, Taskbar Widgets (WebView2), Menu Show Delay, Drag Full Windows.
   8. **Background Apps, Telemetry & Security:** Background UWP apps, `DiagTrack`, `dmwappushservice`, `WerSvc`, `WSearch`, Advertising ID, VBS / Memory Integrity (with anti-cheat warning for FACEIT/Valorant).
 - **Hardware-aware reporting:** Shows CPU, GPU, RAM, Windows version, and searches Steam library folders for the CS2 executable.
+- **Locale-independent power checks:** Reads active power-plan GUIDs and AC values through the Windows Power Profile API instead of parsing localized `powercfg` output. Registry read errors, missing values, and actual values are reported separately.
 - **Reversible changes:** Saves exact prior registry values in `%LOCALAPPDATA%\WinOptimizer\changes.json`. Undo checks that the current value still matches the optimizer's applied value before restoring it.
 - **No forced startup behavior:** The tool does not create an elevated scheduled task or silently reapply settings after sign-in. The launcher no longer requests administrator access.
 - **Conservative defaults:** Power limits, core parking, USB suspend, MMCSS, Nagle/TCP, DNS, timer, security, service, and file-system changes are informational only because their benefits are workload-dependent, uncertain, or potentially disruptive.
@@ -40,11 +41,11 @@ A zero-dependency Windows desktop app and CLI that audits **61 Windows 10/11 per
 
 - **Default:** No changes selected.
 - **Balanced:** Selects background GameDVR recording disablement.
-- **Gaming:** Selects Windowed Game Optimizations, VRR, the detected CS2 high-performance GPU preference, and background capture disablement.
+- **Gaming:** Selects the combined optional Windowed Game / VRR preference, detected CS2 high-performance GPU preference, and background capture disablement.
 - **Competitive Gaming:** Selects CS2 high-performance GPU preference and capture disablement; it avoids unverified network and timer tweaks.
 - **CS2:** Selects only the detected CS2 high-performance GPU preference.
 
-These are convenience presets, not promises of higher FPS. Review the selected rows and apply them explicitly.
+These are convenience presets, not promises of higher FPS. Windowed Game / VRR effects depend on the GPU, display, driver, and game; the two flags share one registry value and are applied together only after explicit selection. Review the selected rows and apply them explicitly.
 
 ### Performance comparison
 
@@ -67,7 +68,7 @@ python win_optimizer.py --lang tr   # Force Turkish UI
 
 ## Notes & Safety
 
-- **Legacy scheduled task:** Older versions may have created `WinOptimizer_Persist`. This version never applies settings silently; remove an old task from Windows Task Scheduler if one remains.
+- **Startup task:** Current versions never create or re-create `WinOptimizer_Persist` or silently reapply settings. An existing task from an older version is not removed automatically; review and remove it in Windows Task Scheduler if present.
 - **Undo scope:** Rollback covers registry values changed through this tool. It cannot reverse actions performed separately by the older PowerShell scripts, deleted files, removed packages, or changes made by another application after optimization.
 - **Safety:** Keep VBS / Memory Integrity enabled unless you have a separate, well-understood reason to change it; anti-cheat compatibility can depend on these protections.
 - The supplied legacy PowerShell scripts are not executed or copied verbatim: they make untracked power, service, network, and cleanup changes. Only the GPU guidance and CS2 library detection were adapted.
