@@ -38,7 +38,7 @@ def _text(english, turkish):
 class OptimizerApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title(_text("Windows Gaming Optimizer", "Windows Oyun Optimizasyonu"))
+        self.title(f"{_text('Windows Gaming Optimizer', 'Windows Oyun Optimizasyonu')} v{win_optimizer.APP_VERSION}")
         self.geometry("1080x760")
         self.minsize(900, 640)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -106,7 +106,11 @@ class OptimizerApp(tk.Tk):
     def _build_header(self):
         header = ttk.Frame(self, padding=(24, 18, 24, 12))
         header.pack(fill="x")
-        ttk.Label(header, text=_text("Gaming Optimizer", "Oyun Optimizasyonu"), style="Title.TLabel").pack(anchor="w")
+        ttk.Label(
+            header,
+            text=f"{_text('Gaming Optimizer', 'Oyun Optimizasyonu')} v{win_optimizer.APP_VERSION}",
+            style="Title.TLabel",
+        ).pack(anchor="w")
         ttk.Label(
             header,
             text=_text(
@@ -213,6 +217,13 @@ class OptimizerApp(tk.Tk):
         self.history_list.pack(side="left", fill="x", expand=True)
         history_actions = ttk.Frame(history_card, style="Card.TFrame")
         history_actions.pack(side="right", padx=(10, 0), fill="y")
+        self.recovery_button = ttk.Button(
+            history_actions,
+            text=_text("Recover interrupted", "Yarım kalanı kurtar"),
+            command=self.recover_interrupted,
+            state="disabled",
+        )
+        self.recovery_button.pack(fill="x", pady=(0, 6))
         ttk.Button(history_actions, text=_text("Undo selected", "Seçileni geri al"),
                    command=self.undo_selected).pack(fill="x", pady=(0, 6))
         ttk.Button(history_actions, text=_text("Undo all", "Tümünü geri al"),
@@ -270,6 +281,8 @@ class OptimizerApp(tk.Tk):
         if self.busy:
             return
         self.busy = True
+        if hasattr(self, "recovery_button"):
+            self.recovery_button.configure(state="disabled")
         self.status_label.configure(text=_text("Working...", "İşleniyor..."))
 
         def run():
@@ -285,6 +298,7 @@ class OptimizerApp(tk.Tk):
             while True:
                 operation, result, error = self.job_queue.get_nowait()
                 self.busy = False
+                self._update_recovery_button()
                 if error:
                     self.status_label.configure(text=_text("Action failed", "İşlem başarısız"))
                     messagebox.showerror(_text("Operation failed", "İşlem başarısız"), error)
@@ -318,10 +332,12 @@ class OptimizerApp(tk.Tk):
             self.refresh_scan()
             lines = [result_item["message"] for result_item in result]
             messagebox.showinfo(_text("Apply results", "Uygulama sonucu"), "\n".join(lines) or _text("No settings selected.", "Ayar seçilmedi."))
-        elif operation == "undo":
+        elif operation in ("undo", "recover"):
             self.refresh_history()
             self.refresh_scan()
-            messagebox.showinfo(_text("Undo results", "Geri alma sonucu"), "\n".join(item["message"] for item in result) or _text("No changes restored.", "Değişiklik geri alınmadı."))
+            title = _text("Recovery results", "Kurtarma sonucu") if operation == "recover" else _text("Undo results", "Geri alma sonucu")
+            empty = _text("No interrupted changes were recovered.", "Yarım kalmış değişiklik kurtarılmadı.") if operation == "recover" else _text("No changes restored.", "Değişiklik geri alınmadı.")
+            messagebox.showinfo(title, "\n".join(item["message"] for item in result) or empty)
         elif operation in ("before", "after"):
             data = getattr(self, f"performance_{operation}")
             data["system"] = result
@@ -396,19 +412,55 @@ class OptimizerApp(tk.Tk):
         try:
             entries = win_optimizer.get_undo_entries()
             self.undo_entries = entries
+            recovery_needed = False
             for entry in entries:
                 status = (
                     _text(" | Recovery needed", " | Kurtarma gerekli")
                     if entry["status"] in ("in_progress", "needs_recovery") else ""
                 )
+                recovery_needed = recovery_needed or bool(status)
                 self.history_list.insert(
                     "end",
                     f"#{entry['display_id']} | {entry['name']} | {entry['created_at']} | "
                     f"{entry['value_count']} value(s){status}",
                 )
+            self.recovery_button.configure(
+                state="normal" if recovery_needed and not self.busy else "disabled"
+            )
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             self.undo_entries = []
             self.history_list.insert("end", f"{_text('Undo history unavailable', 'Geri alma geçmişi okunamadı')}: {exc}")
+            self.recovery_button.configure(state="disabled")
+
+    def _update_recovery_button(self):
+        recovery_needed = any(
+            entry.get("status") in ("in_progress", "needs_recovery")
+            for entry in getattr(self, "undo_entries", [])
+        )
+        if hasattr(self, "recovery_button"):
+            self.recovery_button.configure(
+                state="normal" if recovery_needed and not self.busy else "disabled"
+            )
+
+    def recover_interrupted(self):
+        interrupted = [
+            entry for entry in self.undo_entries
+            if entry.get("status") in ("in_progress", "needs_recovery")
+        ]
+        if not interrupted:
+            return
+        confirmed = messagebox.askyesno(
+            _text("Recover interrupted changes", "Yarım kalan değişiklikleri kurtar"),
+            _text(
+                "Attempt to restore only interrupted changes. Current registry values are checked first; values changed since the operation will be left untouched.",
+                "Yalnızca yarım kalan değişiklikler geri alınmaya çalışılacak. Önce mevcut kayıt defteri değerleri kontrol edilir; işlemden sonra değişen değerlere dokunulmaz.",
+            ),
+        )
+        if confirmed:
+            self._start_worker(
+                "recover",
+                lambda: win_optimizer.recover_interrupted_changes(interactive=False),
+            )
 
     def undo_selected(self):
         selected = self.history_list.curselection()

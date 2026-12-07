@@ -24,8 +24,10 @@ APP_DATA_ROOT = os.environ.get("LOCALAPPDATA") or os.path.join(
 )
 APP_DATA_DIR = os.path.join(APP_DATA_ROOT, "WinOptimizer")
 HISTORY_PATH = os.path.join(APP_DATA_DIR, "changes.json")
+APP_VERSION = "1.0.0"
 ACTIVE_CHANGE = None
 ACTIVE_ITEM = None
+SERVICE_NAMES = ("SysMain", "DiagTrack", "dmwappushservice", "WerSvc", "WSearch")
 RESTORABLE_REGISTRY_VALUES = {
     r"Software\Microsoft\DirectX\UserGpuPreferences": None,
     r"System\GameConfigStore": {"GameDVR_Enabled"},
@@ -76,7 +78,7 @@ LANG = detect_lang()
 
 UI = {
     "tr": {
-        "title": "=== WINDOWS & OYUN PERFORMANS OPTİMİZASYON ARACI ===",
+        "title": f"=== WINDOWS & OYUN PERFORMANS OPTİMİZASYON ARACI v{APP_VERSION} ===",
         "scanning": "Sistem ayarları taranıyor...",
         "summary": "Özet -> Denetim: {total} | Uygulanabilir değişiklik: {actionable} | Uyarı [!]: {warn} | Optimum: {ok} | Bilgi [i]: {info}",
         "no_fix": "Güvenle otomatik uygulanabilecek bir ayar bulunamadı.",
@@ -103,7 +105,7 @@ UI = {
         "cat_bg": "8. ARKA PLAN, TELEMETRİ VE GÜVENLİK",
     },
     "en": {
-        "title": "=== WINDOWS & GAMING PERFORMANCE OPTIMIZER ===",
+        "title": f"=== WINDOWS & GAMING PERFORMANCE OPTIMIZER v{APP_VERSION} ===",
         "scanning": "Scanning system settings...",
         "summary": "Summary -> Checks: {total} | Actionable changes: {actionable} | Warnings [!]: {warn} | Optimal: {ok} | Info [i]: {info}",
         "no_fix": "No broadly safe automatic changes are available.",
@@ -593,22 +595,122 @@ def get_all_power_ac(scheme=None):
     }
 
 
-def get_service_start(svc):
-    return get_dword(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{svc}", "Start")
+def parse_service_statuses(output, expected_names=SERVICE_NAMES):
+    data = json.loads(output)
+    if data is None:
+        data = []
+    elif isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+        raise ValueError("Service query returned an unexpected data shape.")
+
+    expected = {name.casefold() for name in expected_names}
+    services = {}
+    for item in data:
+        name = item.get("Name")
+        start_mode = item.get("StartMode")
+        state = item.get("State")
+        if not isinstance(name, str) or name.casefold() not in expected:
+            continue
+        if not isinstance(start_mode, str) or not isinstance(state, str):
+            continue
+        services[name.casefold()] = {"start_mode": start_mode, "state": state}
+    return services
+
+
+def query_service_statuses(names=SERVICE_NAMES):
+    if any(not re.fullmatch(r"[A-Za-z0-9_]+", name) for name in names):
+        raise ValueError("Invalid service name.")
+    filters = " OR ".join(f"Name='{name}'" for name in names)
+    command = (
+        f"$services = @(Get-CimInstance Win32_Service -Filter \"{filters}\" -ErrorAction Stop | "
+        "Select-Object Name,StartMode,State); "
+        "ConvertTo-Json -InputObject $services -Compress"
+    )
+    result = run_ps(command)
+    if not result.succeeded:
+        return result, {}
+    try:
+        return result, parse_service_statuses(result.stdout, names)
+    except (TypeError, ValueError) as exc:
+        return CommandResult(error=f"Invalid service query output: {exc}"), {}
+
+
+def describe_service_status(result, services, name):
+    if not result.succeeded:
+        return t("Bilinmiyor (hizmet bilgisi alınamadı)", "Unknown (service information unavailable)") + f": {result.failure_message}"
+    service = services.get(name.casefold())
+    if service is None:
+        return t("Hizmet bulunamadı veya bilgisi alınamadı", "Service not found or information unavailable")
+
+    start_modes = {
+        "boot": t("Önyükleme", "Boot"),
+        "system": t("Sistem", "System"),
+        "auto": t("Otomatik", "Automatic"),
+        "manual": t("El ile", "Manual"),
+        "disabled": t("Devre dışı", "Disabled"),
+    }
+    states = {
+        "running": t("Çalışıyor", "Running"),
+        "stopped": t("Durduruldu", "Stopped"),
+        "start pending": t("Başlatılıyor", "Start pending"),
+        "stop pending": t("Durduruluyor", "Stop pending"),
+        "paused": t("Duraklatıldı", "Paused"),
+        "continue pending": t("Devam ediyor", "Continue pending"),
+        "pause pending": t("Duraklatılıyor", "Pause pending"),
+    }
+    mode = service["start_mode"]
+    state = service["state"]
+    mode_label = start_modes.get(mode.casefold(), t(f"Bilinmiyor ({mode})", f"Unknown ({mode})"))
+    state_label = states.get(state.casefold(), t(f"Bilinmiyor ({state})", f"Unknown ({state})"))
+    return t(
+        f"Başlangıç türü: {mode_label}; mevcut çalışma durumu: {state_label}",
+        f"Start type: {mode_label}; current state: {state_label}",
+    )
 
 
 def get_dir_size_mb(dirs):
     total = 0
+    scanned_directories = 0
+    errors = []
+
+    def record_walk_error(error):
+        errors.append(error)
+
     for d in dirs:
-        if not d or not os.path.exists(d):
+        if not d:
             continue
-        for root, _, files in os.walk(d):
-            for f in files:
-                try:
-                    total += os.path.getsize(os.path.join(root, f))
-                except Exception:
-                    pass
-    return round(total / (1024 * 1024), 1)
+        try:
+            if not os.path.exists(d):
+                continue
+            if not os.path.isdir(d):
+                errors.append(OSError(f"Not a directory: {d}"))
+                continue
+            scanned_directories += 1
+            for root, _, files in os.walk(d, onerror=record_walk_error):
+                for f in files:
+                    try:
+                        total += os.path.getsize(os.path.join(root, f))
+                    except OSError as exc:
+                        errors.append(exc)
+        except OSError as exc:
+            errors.append(exc)
+    if not scanned_directories and not errors:
+        return None, errors
+    return round(total / (1024 * 1024), 1), errors
+
+
+def describe_cache_directory_sizes(dirs):
+    size_mb, errors = get_dir_size_mb(dirs)
+    if size_mb is None:
+        return t("Boyut ölçülemedi (klasör bulunamadı)", "Size unavailable (directories not found)")
+    status = f"{size_mb} MB; " + t("yalnızca boyut ölçümü, dosya silinmedi", "size only; no files deleted")
+    if errors:
+        status += t(
+            f"; ölçüm kısmi ({len(errors)} okunamayan konum/dosya)",
+            f"; partial measurement ({len(errors)} unreadable location(s)/file(s))",
+        )
+    return status
 
 
 def begin_change_history():
@@ -1212,10 +1314,45 @@ def detect_cs2_path():
     return next((os.path.normpath(path) for path in candidates if os.path.isfile(path)), None)
 
 
+def read_chrome_hardware_acceleration(local_app_data=None):
+    local_app_data = local_app_data if local_app_data is not None else os.environ.get("LOCALAPPDATA")
+    if not local_app_data:
+        return RegistryRead("error", error="LOCALAPPDATA is not defined")
+    path = os.path.join(local_app_data, "Google", "Chrome", "User Data", "Local State")
+    try:
+        with open(path, "r", encoding="utf-8") as file:
+            data = json.load(file)
+    except FileNotFoundError:
+        return RegistryRead("missing")
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        return RegistryRead("error", error=str(exc))
+
+    if not isinstance(data, dict):
+        return RegistryRead("error", error="Chrome Local State has an unexpected data shape")
+    acceleration = data.get("hardware_acceleration_mode")
+    if not isinstance(acceleration, dict) or "enabled" not in acceleration:
+        return RegistryRead("missing")
+    enabled = acceleration["enabled"]
+    if type(enabled) is not bool:
+        return RegistryRead("error", error="Chrome hardware acceleration value is not a boolean")
+    return RegistryRead("value", enabled)
+
+
+def describe_chrome_hardware_acceleration(result):
+    if result.state != "value":
+        return t("Bilinmiyor", "Unknown") + (
+            t(" (Chrome ayarı bulunamadı)", " (Chrome setting not found)")
+            if result.state == "missing" else
+            t(f" (Chrome ayarı okunamadı: {result.error})", f" (Chrome setting could not be read: {result.error})")
+        )
+    return t("Açık", "Enabled") if result.value else t("Kapalı", "Disabled")
+
+
 def collect_checks():
     items = []
     active_power_scheme = get_active_power_scheme()
     ac_pwr = get_all_power_ac(active_power_scheme)
+    service_result, services = query_service_statuses()
 
     def add(cat, name, status, state, fix=None, key=None, description=None):
         items.append({
@@ -1381,22 +1518,22 @@ def collect_checks():
         (t("Atanmış", "Assigned") if browsers_assigned else t("Atanmamış", "Not assigned")),
         "info", None)
 
-    ch_path = os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data\Local State")
-    ch_hw = True
-    if os.path.exists(ch_path):
-        try:
-            with open(ch_path, "r", encoding="utf-8") as f:
-                ch_hw = json.load(f).get("hardware_acceleration_mode", {}).get("enabled", True)
-        except Exception:
-            pass
+    chrome_hw = read_chrome_hardware_acceleration()
     add(c1, t("Chrome Donanım Hızlandırma", "Chrome Hardware Acceleration"),
-        t("Açık", "Enabled") if ch_hw else t("Kapalı", "Disabled"), "ok" if ch_hw else "info")
+        describe_chrome_hardware_acceleration(chrome_hw), "info")
 
-    cache_dirs = [os.environ.get("TEMP"), os.path.expandvars(r"%LOCALAPPDATA%\NVIDIA\DXCache")]
-    cache_mb = get_dir_size_mb(cache_dirs)
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    cache_dirs = [
+        os.environ.get("TEMP"),
+        os.path.join(local_app_data, "NVIDIA", "DXCache") if local_app_data else None,
+    ]
 
     add(c1, t("TEMP ve DirectX/NVIDIA Shader Önbelleği", "TEMP & DirectX/NVIDIA Shader Cache"),
-        f"{cache_mb} MB", "info", None)
+        describe_cache_directory_sizes(cache_dirs), "info", None,
+        description=t(
+            "Yalnızca klasör boyutlarını ölçer; hiçbir dosya temizlemez veya silmez.",
+            "Measures directory sizes only; it does not clean or delete any files.",
+        ))
 
     # === 2. POWER & CPU ===
     c2 = UI["cat_cpu"]
@@ -1625,13 +1762,9 @@ def collect_checks():
 
     # === 6. STORAGE & MEMORY ===
     c6 = UI["cat_mem"]
-    sysmain = get_service_start("SysMain")
+    sysmain = describe_service_status(service_result, services, "SysMain")
     add(c6, t("SysMain (Superfetch) Hizmeti", "SysMain (Superfetch) Service"),
-        describe_registry_value(sysmain, lambda value: (
-            t("Devre Dışı", "Disabled") if value == 4 else
-            t("Etkin/manuel", "Enabled/manual") if value in (2, 3) else
-            t(f"Başlangıç türü: {value}", f"Start type: {value}")
-        )),
+        sysmain,
         "info", None)
 
     la_value = get_dword(
@@ -1738,40 +1871,24 @@ def collect_checks():
         describe_binary_registry_value(bg_apps, enabled_value=0),
         "info", None)
 
-    diag = get_service_start("DiagTrack")
+    diag = describe_service_status(service_result, services, "DiagTrack")
     add(c8, t("Telemetri Hizmeti (DiagTrack)", "Connected User Experiences & Telemetry (DiagTrack)"),
-        describe_registry_value(diag, lambda value: (
-            t("Devre Dışı", "Disabled") if value == 4 else
-            t("Etkin/manuel", "Enabled/manual") if value in (2, 3) else
-            t(f"Başlangıç türü: {value}", f"Start type: {value}")
-        )),
+        diag,
         "info", None)
 
-    wap = get_service_start("dmwappushservice")
+    wap = describe_service_status(service_result, services, "dmwappushservice")
     add(c8, t("WAP Push Mesaj Yönlendirme Hizmeti", "WAP Push Message Routing Service"),
-        describe_registry_value(wap, lambda value: (
-            t("Devre Dışı", "Disabled") if value == 4 else
-            t("Etkin/manuel", "Enabled/manual") if value in (2, 3) else
-            t(f"Başlangıç türü: {value}", f"Start type: {value}")
-        )),
+        wap,
         "info", None)
 
-    wer = get_service_start("WerSvc")
+    wer = describe_service_status(service_result, services, "WerSvc")
     add(c8, t("Windows Hata Raporlama Hizmeti (WerSvc)", "Windows Error Reporting Service (WerSvc)"),
-        describe_registry_value(wer, lambda value: (
-            t("Devre Dışı", "Disabled") if value == 4 else
-            t("Etkin/manuel", "Enabled/manual") if value in (2, 3) else
-            t(f"Başlangıç türü: {value}", f"Start type: {value}")
-        )),
+        wer,
         "info", None)
 
-    wsearch = get_service_start("WSearch")
+    wsearch = describe_service_status(service_result, services, "WSearch")
     add(c8, t("Windows Arama Dizin Oluşturucu (WSearch)", "Windows Search Indexer (WSearch)"),
-        describe_registry_value(wsearch, lambda value: (
-            t("Devre Dışı", "Disabled") if value == 4 else
-            t("Etkin/manuel", "Enabled/manual") if value in (2, 3) else
-            t(f"Başlangıç türü: {value}", f"Start type: {value}")
-        )),
+        wsearch,
         "info", None)
 
     tailored = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled")
@@ -1849,6 +1966,9 @@ def parse_selection(raw, all_ids, fixable_ids):
 
 
 def main():
+    if "--version" in sys.argv:
+        print(APP_VERSION)
+        return 0
     if "--silent" in sys.argv:
         return 0
 

@@ -93,7 +93,11 @@ class HardwareAndCheckTests(unittest.TestCase):
             patch.object(win_optimizer, "get_all_power_ac", return_value=power_values),
             patch.object(win_optimizer, "get_dword", return_value=missing),
             patch.object(win_optimizer, "get_sz", return_value=missing),
-            patch.object(win_optimizer, "get_service_start", return_value=missing),
+            patch.object(
+                win_optimizer,
+                "query_service_statuses",
+                return_value=(win_optimizer.CommandResult(0, "[]"), {}),
+            ),
             patch.object(
                 win_optimizer,
                 "query_gpu_devices",
@@ -115,7 +119,7 @@ class HardwareAndCheckTests(unittest.TestCase):
             patch.object(win_optimizer, "run_cmd", return_value=win_optimizer.CommandResult(error="unavailable")),
             patch.object(win_optimizer, "run_ps", side_effect=powershell_results),
             patch.object(win_optimizer, "detect_cs2_path", return_value=None),
-            patch.object(win_optimizer, "get_dir_size_mb", return_value=0),
+            patch.object(win_optimizer, "get_dir_size_mb", return_value=(0, [])),
             patch.object(win_optimizer.os.path, "exists", return_value=False),
         ):
             items = win_optimizer.collect_checks()
@@ -129,6 +133,127 @@ class HardwareAndCheckTests(unittest.TestCase):
             or "garanti edilmez" in preferences[0]["description"].lower()
         )
         self.assertFalse(any("Variable Refresh" in item["name"] for item in items))
+        chrome = next(item for item in items if item["name"] == win_optimizer.t(
+            "Chrome Donanım Hızlandırma", "Chrome Hardware Acceleration"
+        ))
+        self.assertIn(win_optimizer.t("Bilinmiyor", "Unknown"), chrome["status"])
+        cache = next(item for item in items if item["name"] == win_optimizer.t(
+            "TEMP ve DirectX/NVIDIA Shader Önbelleği", "TEMP & DirectX/NVIDIA Shader Cache"
+        ))
+        self.assertTrue("file" in cache["status"].lower() or "dosya" in cache["status"].lower())
+
+
+class ChromeAndServiceStatusTests(unittest.TestCase):
+    def test_chrome_hardware_acceleration_requires_a_valid_profile_value(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            result = win_optimizer.read_chrome_hardware_acceleration(temp_dir)
+            self.assertEqual(result.state, "missing")
+            self.assertIn(
+                win_optimizer.t("Bilinmiyor", "Unknown"),
+                win_optimizer.describe_chrome_hardware_acceleration(result),
+            )
+
+            state_path = os.path.join(
+                temp_dir, "Google", "Chrome", "User Data", "Local State"
+            )
+            os.makedirs(os.path.dirname(state_path))
+            with open(state_path, "w", encoding="utf-8") as file:
+                file.write("{ malformed")
+            malformed = win_optimizer.read_chrome_hardware_acceleration(temp_dir)
+            self.assertEqual(malformed.state, "error")
+            self.assertIn(
+                win_optimizer.t("Bilinmiyor", "Unknown"),
+                win_optimizer.describe_chrome_hardware_acceleration(malformed),
+            )
+
+            with open(state_path, "w", encoding="utf-8") as file:
+                json.dump({"hardware_acceleration_mode": {"enabled": False}}, file)
+            disabled = win_optimizer.read_chrome_hardware_acceleration(temp_dir)
+            self.assertEqual((disabled.state, disabled.value), ("value", False))
+            self.assertTrue("Disabled" in win_optimizer.describe_chrome_hardware_acceleration(disabled)
+                            or "Kapalı" in win_optimizer.describe_chrome_hardware_acceleration(disabled))
+
+    def test_chrome_read_access_error_is_unknown_not_enabled(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            with patch("builtins.open", side_effect=PermissionError("access denied")):
+                result = win_optimizer.read_chrome_hardware_acceleration(temp_dir)
+
+        self.assertEqual(result.state, "error")
+        status = win_optimizer.describe_chrome_hardware_acceleration(result)
+        self.assertTrue("Unknown" in status or "Bilinmiyor" in status)
+        self.assertNotIn("Enabled", status)
+
+    def test_service_output_reports_start_mode_and_runtime_state_separately(self):
+        result = win_optimizer.CommandResult(0)
+        services = win_optimizer.parse_service_statuses(
+            '[{"Name":"SysMain","StartMode":"Auto","State":"Stopped"}]',
+            ("SysMain",),
+        )
+        status = win_optimizer.describe_service_status(result, services, "SysMain")
+
+        self.assertIn(win_optimizer.t("Otomatik", "Automatic"), status)
+        self.assertIn(win_optimizer.t("Durduruldu", "Stopped"), status)
+        self.assertIn(win_optimizer.t("Başlangıç türü", "Start type"), status)
+        self.assertIn(win_optimizer.t("mevcut çalışma durumu", "current state"), status)
+        self.assertNotIn("Enabled/manual", status)
+
+    def test_service_query_failure_and_missing_service_are_not_guessed(self):
+        failed = win_optimizer.describe_service_status(
+            win_optimizer.CommandResult(error="CIM denied"), {}, "SysMain"
+        )
+        missing = win_optimizer.describe_service_status(
+            win_optimizer.CommandResult(0, "[]"), {}, "SysMain"
+        )
+
+        self.assertIn(win_optimizer.t("Bilinmiyor", "Unknown"), failed)
+        self.assertTrue(
+            "not found" in missing.lower() or "bulunamadı" in missing.lower()
+        )
+
+    def test_service_query_rejects_untrusted_names_before_shell_construction(self):
+        with patch.object(win_optimizer, "run_ps") as run_ps:
+            with self.assertRaisesRegex(ValueError, "Invalid service name"):
+                win_optimizer.query_service_statuses(("SysMain'; Remove-Item *",))
+
+        run_ps.assert_not_called()
+
+
+class CacheMeasurementTests(unittest.TestCase):
+    def test_cache_size_is_measurement_only_and_does_not_remove_files(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            file_path = os.path.join(temp_dir, "cache.bin")
+            with open(file_path, "wb") as file:
+                file.write(b"cache-data")
+
+            size, errors = win_optimizer.get_dir_size_mb([temp_dir])
+            status = win_optimizer.describe_cache_directory_sizes([temp_dir])
+
+            self.assertEqual(size, 0.0)
+            self.assertFalse(errors)
+            self.assertTrue(os.path.isfile(file_path))
+            self.assertTrue(
+                "no files deleted" in status.lower()
+                or "dosya silinmedi" in status.lower()
+            )
+
+    def test_unavailable_directories_are_not_reported_as_zero_size(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            status = win_optimizer.describe_cache_directory_sizes(
+                [os.path.join(temp_dir, "missing")]
+            )
+
+        self.assertTrue("unavailable" in status.lower() or "ölçülemedi" in status.lower())
+
+    def test_partial_cache_scan_is_not_reported_as_complete(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            def failing_walk(path, onerror):
+                onerror(PermissionError("access denied"))
+                return iter(())
+
+            with patch.object(win_optimizer.os, "walk", side_effect=failing_walk):
+                status = win_optimizer.describe_cache_directory_sizes([temp_dir])
+
+        self.assertTrue("partial measurement" in status or "ölçüm kısmi" in status)
 
 
 class CommandParsingTests(unittest.TestCase):
@@ -183,6 +308,73 @@ class GuiSafetyTests(unittest.TestCase):
         app._on_close()
 
         app.destroy.assert_called_once()
+
+    def test_interrupted_history_enables_explicit_recovery_control(self):
+        app = win_optimizer_gui.OptimizerApp.__new__(win_optimizer_gui.OptimizerApp)
+        app.busy = False
+        app.history_list = MagicMock()
+        app.recovery_button = MagicMock()
+        app.undo_entries = []
+        entry = {
+            "display_id": 1,
+            "id": str(uuid.uuid4()),
+            "name": "Interrupted setting",
+            "created_at": "2026-01-01",
+            "value_count": 1,
+            "status": "needs_recovery",
+        }
+        with patch.object(win_optimizer, "get_undo_entries", return_value=[entry]):
+            app.refresh_history()
+
+        app.recovery_button.configure.assert_called_with(state="normal")
+        rendered = " ".join(
+            str(call.args[1]) for call in app.history_list.insert.call_args_list
+        )
+        self.assertIn("Interrupted setting", rendered)
+        self.assertTrue("Recovery needed" in rendered or "Kurtarma gerekli" in rendered)
+
+    def test_recovery_requires_confirmation_and_starts_recovery_worker(self):
+        app = win_optimizer_gui.OptimizerApp.__new__(win_optimizer_gui.OptimizerApp)
+        app.undo_entries = [{
+            "id": str(uuid.uuid4()),
+            "status": "in_progress",
+        }]
+        app._start_worker = MagicMock()
+        with patch.object(win_optimizer_gui.messagebox, "askyesno", return_value=True):
+            app.recover_interrupted()
+
+        app._start_worker.assert_called_once()
+        self.assertEqual(app._start_worker.call_args.args[0], "recover")
+
+    def test_recovery_cancellation_does_not_start_worker(self):
+        app = win_optimizer_gui.OptimizerApp.__new__(win_optimizer_gui.OptimizerApp)
+        app.undo_entries = [{"id": str(uuid.uuid4()), "status": "needs_recovery"}]
+        app._start_worker = MagicMock()
+        with patch.object(win_optimizer_gui.messagebox, "askyesno", return_value=False):
+            app.recover_interrupted()
+
+        app._start_worker.assert_not_called()
+
+
+class VersionInfoTests(unittest.TestCase):
+    def test_version_is_shared_with_cli_and_documented(self):
+        self.assertEqual(win_optimizer.APP_VERSION, "1.0.0")
+        root = os.path.dirname(os.path.dirname(__file__))
+        with open(os.path.join(root, "version_info.txt"), "r", encoding="utf-8") as file:
+            version_info = file.read()
+        with open(os.path.join(root, "README.md"), "r", encoding="utf-8") as file:
+            readme = file.read()
+        self.assertIn("filevers=(1, 0, 0, 0)", version_info)
+        self.assertIn("ProductVersion', '1.0.0.0'", version_info)
+        self.assertIn("v1.0.0", readme)
+        output = MagicMock()
+        with patch.object(win_optimizer.sys, "argv", ["win_optimizer.py", "--version"]), patch(
+            "builtins.print", output
+        ):
+            result = win_optimizer.main()
+
+        self.assertEqual(result, 0)
+        output.assert_called_once_with(win_optimizer.APP_VERSION)
 
 
 class JournalRecoveryTests(unittest.TestCase):
