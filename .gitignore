@@ -6,6 +6,7 @@ __pycache__/
 .Python
 build/
 dist/
+WinGamingOptimizer.spec
 *.egg-info/
 .venv/
 venv/
