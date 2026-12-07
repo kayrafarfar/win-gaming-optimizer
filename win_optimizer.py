@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import uuid
 import winreg
 
 os.system("")
@@ -33,8 +34,7 @@ PROFILE_PRESETS = {
     "default": set(),
     "balanced": {"disable-gamedvr"},
     "gaming": {
-        "windowed-optimizations",
-        "vrr-optimization",
+        "windowed-vrr-preferences",
         "cs2-high-performance-gpu",
         "disable-gamedvr",
         "disable-xbox-capture",
@@ -175,13 +175,37 @@ def run_ps(cmd, check=False):
         return ""
 
 
-def get_dword(root, path, name, default=None):
+class RegistryRead:
+    __slots__ = ("state", "value", "value_type", "error")
+
+    def __init__(self, state, value=None, value_type=None, error=None):
+        self.state = state
+        self.value = value
+        self.value_type = value_type
+        self.error = error
+
+    def __str__(self):
+        return str(self.value) if self.state == "value" else registry_unknown_text(self)
+
+
+def read_registry_value(root, path, name):
     try:
-        with winreg.OpenKey(root, path, 0, winreg.KEY_READ) as k:
-            val, _ = winreg.QueryValueEx(k, name)
-            return int(val)
-    except Exception:
-        return default
+        with winreg.OpenKey(root, path, 0, winreg.KEY_READ) as key:
+            value, value_type = winreg.QueryValueEx(key, name)
+    except FileNotFoundError:
+        return RegistryRead("missing")
+    except OSError as exc:
+        return RegistryRead("error", error=str(exc))
+    return RegistryRead("value", value, value_type)
+
+
+def get_dword(root, path, name):
+    result = read_registry_value(root, path, name)
+    if result.state != "value":
+        return result
+    if result.value_type != winreg.REG_DWORD:
+        return RegistryRead("error", error=f"Expected REG_DWORD, found type {result.value_type}")
+    return RegistryRead("value", int(result.value), result.value_type)
 
 
 def set_dword(root, path, name, value):
@@ -191,13 +215,50 @@ def set_dword(root, path, name, value):
     record_registry_after(tracked, root, path, name)
 
 
-def get_sz(root, path, name, default=None):
-    try:
-        with winreg.OpenKey(root, path, 0, winreg.KEY_READ) as k:
-            val, _ = winreg.QueryValueEx(k, name)
-            return str(val)
-    except Exception:
-        return default
+def get_sz(root, path, name):
+    result = read_registry_value(root, path, name)
+    if result.state != "value":
+        return result
+    if result.value_type not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+        return RegistryRead("error", error=f"Expected REG_SZ, found type {result.value_type}")
+    return RegistryRead("value", str(result.value), result.value_type)
+
+
+def registry_unknown_text(result):
+    if result.state == "missing":
+        return t("Ayarlanmamış (Windows varsayılanı kullanılıyor)", "Not configured (using Windows default)")
+    detail = f": {result.error}" if result.error else ""
+    return t(f"Kayıt defteri okunamadı{detail}", f"Registry read failed{detail}")
+
+
+def power_unknown_text(result):
+    if result.state == "missing":
+        return t("Bu güç ayarı bu planda bulunmuyor", "Power setting is unavailable in this plan")
+    detail = f": {result.error}" if result.error else ""
+    return t(f"Güç ayarı okunamadı{detail}", f"Power setting read failed{detail}")
+
+
+def describe_registry_value(result, formatter):
+    if result.state != "value":
+        return registry_unknown_text(result)
+    return formatter(result.value)
+
+
+def describe_power_value(result, formatter):
+    if result.state != "value":
+        return power_unknown_text(result)
+    return formatter(result.value)
+
+
+def describe_binary_registry_value(result, enabled_value=1):
+    return describe_registry_value(
+        result,
+        lambda value: (
+            t("Açık", "Enabled") if value == enabled_value else
+            t("Kapalı", "Disabled") if value in (0, 1) else
+            t(f"Değer: {value}", f"Value: {value}")
+        ),
+    )
 
 
 def set_sz(root, path, name, value):
@@ -354,22 +415,119 @@ def restore_registry_entry(entry):
     return True
 
 
-def get_all_power_ac():
-    out = run_cmd("powercfg /q SCHEME_CURRENT")
-    ac_map = {}
-    cur_guid = None
-    for line in out.splitlines():
-        m_guid = re.search(r"Power Setting GUID:\s*([0-9a-fA-F-]+)", line)
-        if m_guid:
-            cur_guid = m_guid.group(1).lower()
-        m_ac = re.search(r"Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)", line)
-        if m_ac and cur_guid:
-            ac_map[cur_guid] = int(m_ac.group(1), 16)
-    return ac_map
+POWER_PROCESSOR_SUBGROUP = "54533251-82be-4824-96c1-47b60b740d00"
+POWER_USB_SUBGROUP = "2a737441-1930-4402-8d77-b2bebba308a3"
+POWER_WIFI_SUBGROUP = "19cbb8fa-5279-450e-9fac-8a3d5fedd0c1"
+POWER_SETTINGS = {
+    "893dee8e-2bef-41e0-89c6-b55d0929964c": POWER_PROCESSOR_SUBGROUP,
+    "bc5038f7-23e0-4960-96da-33abaf5935ec": POWER_PROCESSOR_SUBGROUP,
+    "0cc5b647-c1df-4637-891a-dec35c318583": POWER_PROCESSOR_SUBGROUP,
+    "be337238-0d82-4146-a960-4f3749d470c7": POWER_PROCESSOR_SUBGROUP,
+    "94d3a615-a899-4ac5-ae2b-e4d8f634367f": POWER_PROCESSOR_SUBGROUP,
+    "48e6b7a6-50f5-4782-a5d4-53bb8f07e226": POWER_USB_SUBGROUP,
+    "12bbebe6-58d6-4636-95bb-3217ef867c1a": POWER_WIFI_SUBGROUP,
+}
+POWER_SCHEME_NAMES = {
+    "381b4222-f694-41f0-9685-ff5bb260df2e": ("Dengeli", "Balanced"),
+    "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c": ("Yüksek Performans", "High Performance"),
+    "e9a42b02-d5df-448d-aa00-03f14749eb61": ("Nihai Performans", "Ultimate Performance"),
+    "a1841308-3541-4fab-bc81-f71556f20b4a": ("Güç Tasarrufu", "Power Saver"),
+}
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+def _guid_pointer(guid_text):
+    return ctypes.cast(
+        ctypes.create_string_buffer(uuid.UUID(guid_text).bytes_le),
+        ctypes.POINTER(_GUID),
+    )
+
+
+def _active_power_scheme_guid():
+    try:
+        powrprof = ctypes.WinDLL("powrprof.dll", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        get_active_scheme = powrprof.PowerGetActiveScheme
+        get_active_scheme.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(_GUID))]
+        get_active_scheme.restype = ctypes.c_uint32
+        scheme_pointer = ctypes.POINTER(_GUID)()
+        result = get_active_scheme(None, ctypes.byref(scheme_pointer))
+        if result:
+            return RegistryRead("error", error=f"PowerGetActiveScheme returned {result}")
+        try:
+            scheme_uuid = uuid.UUID(bytes_le=ctypes.string_at(scheme_pointer, ctypes.sizeof(_GUID)))
+            return RegistryRead("value", str(scheme_uuid))
+        finally:
+            local_free = kernel32.LocalFree
+            local_free.argtypes = [ctypes.c_void_p]
+            local_free.restype = ctypes.c_void_p
+            local_free(ctypes.cast(scheme_pointer, ctypes.c_void_p))
+    except (AttributeError, OSError, ValueError) as exc:
+        return RegistryRead("error", error=str(exc))
+
+
+def _power_read_ac_value_index(scheme_guid, subgroup_guid, setting_guid):
+    try:
+        powrprof = ctypes.WinDLL("powrprof.dll", use_last_error=True)
+        read_value = powrprof.PowerReadACValueIndex
+        read_value.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(_GUID),
+            ctypes.POINTER(_GUID),
+            ctypes.POINTER(_GUID),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        read_value.restype = ctypes.c_uint32
+        value = ctypes.c_uint32()
+        result = read_value(
+            None,
+            _guid_pointer(scheme_guid),
+            _guid_pointer(subgroup_guid),
+            _guid_pointer(setting_guid),
+            ctypes.byref(value),
+        )
+        if result == 2:
+            return RegistryRead("missing")
+        if result:
+            return RegistryRead("error", error=f"PowerReadACValueIndex returned {result}")
+        return RegistryRead("value", value.value)
+    except (AttributeError, OSError, ValueError) as exc:
+        return RegistryRead("error", error=str(exc))
+
+
+def get_active_power_scheme():
+    return _active_power_scheme_guid()
+
+
+def power_scheme_label(result):
+    if result.state != "value":
+        return power_unknown_text(result)
+    guid = result.value.lower()
+    if guid in POWER_SCHEME_NAMES:
+        return t(*POWER_SCHEME_NAMES[guid])
+    return t(f"Özel/OEM planı ({guid})", f"Custom/OEM plan ({guid})")
+
+
+def get_all_power_ac(scheme=None):
+    scheme = scheme or _active_power_scheme_guid()
+    if scheme.state != "value":
+        return {guid: scheme for guid in POWER_SETTINGS}
+    return {
+        setting: _power_read_ac_value_index(scheme.value, subgroup, setting)
+        for setting, subgroup in POWER_SETTINGS.items()
+    }
 
 
 def get_service_start(svc):
-    return get_dword(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{svc}", "Start", None)
+    return get_dword(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{svc}", "Start")
 
 
 def get_dir_size_mb(dirs):
@@ -400,6 +558,37 @@ def get_profile_selection(items, profile):
         index for index, item in enumerate(items, 1)
         if item.get("key") in profile_keys and item["state"] == "warn" and item["fix"] is not None
     }
+
+
+def parse_gpu_preferences(preferences):
+    parsed = {}
+    for entry in preferences.split(";"):
+        key, separator, value = entry.partition("=")
+        if separator:
+            parsed[key.strip().casefold()] = value.strip()
+    return parsed
+
+
+def merge_gpu_preferences(preferences, updates):
+    update_keys = {key.casefold(): (key, value) for key, value in updates.items()}
+    merged = []
+    seen_updates = set()
+    for entry in preferences.split(";"):
+        if not entry:
+            continue
+        key, separator, _ = entry.partition("=")
+        normalized_key = key.strip().casefold()
+        if separator and normalized_key in update_keys:
+            if normalized_key not in seen_updates:
+                original_key, value = update_keys[normalized_key]
+                merged.append(f"{original_key}={value}")
+                seen_updates.add(normalized_key)
+        else:
+            merged.append(entry)
+    for normalized_key, (key, value) in update_keys.items():
+        if normalized_key not in seen_updates:
+            merged.append(f"{key}={value}")
+    return ";".join(merged) + (";" if merged else "")
 
 
 def get_undo_entries():
@@ -585,12 +774,12 @@ def detect_cs2_path():
         (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam"),
     )
     for root, key in steam_keys:
-        steam_path = get_sz(root, key, "SteamPath", "")
-        if steam_path:
-            steam_roots.add(os.path.expandvars(steam_path))
-        steam_exe = get_sz(root, key, "SteamExe", "")
-        if steam_exe:
-            steam_roots.add(os.path.dirname(os.path.expandvars(steam_exe)))
+        steam_path = get_sz(root, key, "SteamPath")
+        if steam_path.state == "value" and steam_path.value:
+            steam_roots.add(os.path.expandvars(steam_path.value))
+        steam_exe = get_sz(root, key, "SteamExe")
+        if steam_exe.state == "value" and steam_exe.value:
+            steam_roots.add(os.path.dirname(os.path.expandvars(steam_exe.value)))
 
     roots = set(steam_roots)
     for steam_root in steam_roots:
@@ -613,15 +802,17 @@ def detect_cs2_path():
 
 def collect_checks():
     items = []
-    ac_pwr = get_all_power_ac()
+    active_power_scheme = get_active_power_scheme()
+    ac_pwr = get_all_power_ac(active_power_scheme)
 
-    def add(cat, name, status, state, fix=None, key=None):
+    def add(cat, name, status, state, fix=None, key=None, description=None):
         items.append({
             "cat": cat,
             "name": name,
-            "status": status,
+            "status": str(status),
             "state": state,
             "fix": fix,
+            "description": description,
             "key": key or f"setting-{len(items) + 1}",
         })
 
@@ -642,29 +833,74 @@ def collect_checks():
     hz = hz_nums[-1] if hz_nums else 0
     add(c1, t("Ekran Yenileme Hızı", "Display Refresh Rate"), f"{hz} Hz", "ok" if hz >= 120 else "info")
 
-    hags = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode", 1)
+    hags = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode")
     add(c1, t("Donanım Hızlandırmalı GPU Zamanlaması (HAGS)", "Hardware-Accelerated GPU Scheduling (HAGS)"),
-        t("Açık", "Enabled") if hags == 2 else t("Kapalı", "Disabled"),
+        describe_registry_value(hags, lambda value: (
+            t("Açık", "Enabled") if value == 2 else
+            t("Kapalı", "Disabled") if value == 1 else
+            t(f"Değer: {value}", f"Value: {value}")
+        )),
         "info", None)
 
-    g_pref = get_sz(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\DirectX\UserGpuPreferences", "DirectXUserGlobalGPUPreferences", "")
-    w_opt = "SwapEffectUpgrade=1" in g_pref
-    add(c1, t("Pencere İçi Oyun Optimizasyonu", "Optimizations for Windowed Games"),
-        t("Açık", "Enabled") if w_opt else t("Kapalı", "Disabled"),
-        "ok" if w_opt else "warn",
-        lambda: set_sz(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\DirectX\UserGpuPreferences", "DirectXUserGlobalGPUPreferences", "SwapEffectUpgrade=1;VRROptimizeEnable=1;"),
-        key="windowed-optimizations")
+    gpu_preferences = get_sz(
+        winreg.HKEY_CURRENT_USER,
+        r"Software\Microsoft\DirectX\UserGpuPreferences",
+        "DirectXUserGlobalGPUPreferences",
+    )
+    gpu_preferences_text = gpu_preferences.value if gpu_preferences.state == "value" else ""
+    parsed_gpu_preferences = parse_gpu_preferences(gpu_preferences_text)
+    windowed_enabled = parsed_gpu_preferences.get("swapeffectupgrade") == "1"
+    vrr_enabled = parsed_gpu_preferences.get("vrroptimizeenable") == "1"
+    if gpu_preferences.state == "error":
+        gpu_preferences_status = registry_unknown_text(gpu_preferences)
+        gpu_preferences_state = "info"
+        gpu_preferences_fix = None
+    elif windowed_enabled and vrr_enabled:
+        gpu_preferences_status = t(
+            "İki tercih de kayıtlı; performans etkisi garanti edilmez",
+            "Both preferences configured; performance impact is not guaranteed",
+        )
+        gpu_preferences_state = "ok"
+        gpu_preferences_fix = None
+    else:
+        missing_preferences = []
+        if not windowed_enabled:
+            missing_preferences.append("SwapEffectUpgrade")
+        if not vrr_enabled:
+            missing_preferences.append("VRROptimizeEnable")
+        gpu_preferences_status = t(
+            "Açıkça yapılandırılmamış: " + ", ".join(missing_preferences),
+            "Not explicitly configured: " + ", ".join(missing_preferences),
+        )
+        gpu_preferences_state = "warn"
+        gpu_preferences_fix = lambda: set_sz(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\DirectX\UserGpuPreferences",
+            "DirectXUserGlobalGPUPreferences",
+            merge_gpu_preferences(
+                gpu_preferences_text,
+                {"SwapEffectUpgrade": "1", "VRROptimizeEnable": "1"},
+            ),
+        )
+    add(
+        c1,
+        t("Pencere İçi Oyun / VRR Tercihleri", "Windowed Game / VRR Preferences"),
+        gpu_preferences_status,
+        gpu_preferences_state,
+        gpu_preferences_fix,
+        key="windowed-vrr-preferences",
+        description=t(
+            "İsteğe bağlı Windows grafik tercihleri. Etkileri GPU, ekran, sürücü ve oyuna bağlıdır; FPS veya gecikme artışı garanti edilmez. İşaretler birleştirilirken diğer kayıtlar korunur.",
+            "Optional Windows graphics preferences. Effects depend on GPU, display, driver, and game; no FPS or latency improvement is guaranteed. Other entries are preserved when these flags are merged.",
+        ),
+    )
 
-    vrr_opt = "VRROptimizeEnable=1" in g_pref
-    add(c1, t("Değişken Yenileme Hızı (VRR) Optimizasyonu", "Variable Refresh Rate (VRR) Optimization"),
-        t("Açık", "Enabled") if vrr_opt else t("Kapalı", "Disabled"),
-        "ok" if vrr_opt else "warn",
-        lambda: set_sz(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\DirectX\UserGpuPreferences", "DirectXUserGlobalGPUPreferences", "SwapEffectUpgrade=1;VRROptimizeEnable=1;"),
-        key="vrr-optimization")
-
-    mpo = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\Dwm", "OverlayTestMode", 0)
+    mpo = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\Dwm", "OverlayTestMode")
     add(c1, t("Multi-Plane Overlay (MPO - Tarayıcı Takılma Önleyici)", "Multi-Plane Overlay (MPO Stutter Fix)"),
-        t("Devre Dışı (Önerilen)", "Disabled (Recommended)") if mpo == 5 else t("Aktif (Stutter yapabilir)", "Active (May stutter)"),
+        describe_registry_value(mpo, lambda value: (
+            t("Devre Dışı", "Disabled") if value == 5 else
+            t(f"Değer: {value}", f"Value: {value}")
+        )),
         "info", None)
 
     cs2_path = detect_cs2_path()
@@ -673,14 +909,29 @@ def collect_checks():
         r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     ]
     if cs2_path and has_dgpu:
-        cs2_assigned = "GpuPreference=2" in get_sz(
-            winreg.HKEY_CURRENT_USER, r"Software\Microsoft\DirectX\UserGpuPreferences", cs2_path, ""
+        cs2_gpu_preference = get_sz(
+            winreg.HKEY_CURRENT_USER, r"Software\Microsoft\DirectX\UserGpuPreferences", cs2_path
         )
+        cs2_assigned = (
+            cs2_gpu_preference.state == "value"
+            and parse_gpu_preferences(cs2_gpu_preference.value).get("gpupreference") == "2"
+        )
+        if cs2_gpu_preference.state == "error":
+            cs2_status = registry_unknown_text(cs2_gpu_preference)
+            cs2_state = "info"
+            cs2_fix = None
+        else:
+            cs2_status = t("Atanmış", "Assigned") if cs2_assigned else t("Atanmamış", "Not assigned")
+            cs2_state = "ok" if cs2_assigned else "warn"
+            cs2_current = cs2_gpu_preference.value if cs2_gpu_preference.state == "value" else ""
+            cs2_fix = lambda: set_sz(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\DirectX\UserGpuPreferences",
+                cs2_path,
+                merge_gpu_preferences(cs2_current, {"GpuPreference": "2"}),
+            )
         add(c1, t("CS2 Yüksek Performans GPU Tercihi", "CS2 High-Performance GPU Preference"),
-            t("Atanmış", "Assigned") if cs2_assigned else t("Varsayılan / Eksik", "Default / Missing"),
-            "ok" if cs2_assigned else "warn",
-            lambda: set_sz(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\DirectX\UserGpuPreferences",
-                           cs2_path, "GpuPreference=2;"),
+            cs2_status, cs2_state, cs2_fix,
             key="cs2-high-performance-gpu")
     else:
         add(c1, t("CS2 Yüksek Performans GPU Tercihi", "CS2 High-Performance GPU Preference"),
@@ -688,14 +939,22 @@ def collect_checks():
             key="cs2-high-performance-gpu")
 
     browser_targets = [path for path in targets if os.path.exists(path)]
-    browsers_assigned = bool(browser_targets) and all(
-        "GpuPreference=2" in get_sz(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\DirectX\UserGpuPreferences", path, "")
+    browser_preferences = [
+        get_sz(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\DirectX\UserGpuPreferences", path)
         for path in browser_targets
+    ]
+    browsers_assigned = bool(browser_preferences) and all(
+        result.state == "value"
+        and parse_gpu_preferences(result.value).get("gpupreference") == "2"
+        for result in browser_preferences
     )
+    browsers_unknown = any(result.state == "error" for result in browser_preferences)
 
     add(c1, t("Tarayıcı Yüksek Performans GPU Tercihi", "Browser High-Performance GPU Preference"),
         t("Tarayıcı bulunamadı", "Browsers not found") if not browser_targets else
-        (t("Atanmış", "Assigned") if browsers_assigned else t("Varsayılan / Eksik", "Default / Missing")),
+        registry_unknown_text(next(result for result in browser_preferences if result.state == "error"))
+        if browsers_unknown else
+        (t("Atanmış", "Assigned") if browsers_assigned else t("Atanmamış", "Not assigned")),
         "info", None)
 
     ch_path = os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data\Local State")
@@ -717,122 +976,157 @@ def collect_checks():
 
     # === 2. POWER & CPU ===
     c2 = UI["cat_cpu"]
-    pwr = run_cmd("powercfg /getactivescheme")
-    pwr_ok = any(k in pwr.lower() for k in ("8c5e7fda", "e9a42b02", "high", "ultimate", "a9932169"))
-
     add(c2, t("Windows Güç Planı", "Windows Power Plan"),
-        t("Yüksek / Nihai Performans", "High / Ultimate Performance") if pwr_ok else t("OEM / Dengeli Yönetimli", "OEM / Balanced Managed"),
+        power_scheme_label(active_power_scheme),
         "info", None)
 
-    cpu_min = ac_pwr.get("893dee8e-2bef-41e0-89c6-b55d0929964c")
+    cpu_min = ac_pwr["893dee8e-2bef-41e0-89c6-b55d0929964c"]
     add(c2, t("İşlemci Minimum Durumu (Prizde)", "Minimum Processor State (Plugged In)"),
-        f"{cpu_min}%" if cpu_min is not None else t("Donanım Yönetimli (S0)", "Hardware Managed (S0)"),
+        describe_power_value(cpu_min, lambda value: f"{value}%"),
         "info", None)
 
-    cpu_max = ac_pwr.get("bc5038f7-23e0-4960-96da-33abaf5935ec")
+    cpu_max = ac_pwr["bc5038f7-23e0-4960-96da-33abaf5935ec"]
     add(c2, t("İşlemci Maksimum Durumu (Prizde)", "Maximum Processor State (Plugged In)"),
-        f"{cpu_max}%" if cpu_max is not None else t("Donanım Yönetimli (S0)", "Hardware Managed (S0)"),
+        describe_power_value(cpu_max, lambda value: f"{value}%"),
         "info", None)
 
-    core_park = ac_pwr.get("0cc5b647-c1df-4637-891a-dec35c318583")
+    core_park = ac_pwr["0cc5b647-c1df-4637-891a-dec35c318583"]
     add(c2, t("CPU Çekirdek Park Etme (Core Parking)", "CPU Core Parking (Plugged In)"),
-        f"{core_park}% " + t("aktif", "active") if core_park is not None else t("Hibrit CPU / S0 Yönetimli", "Hybrid CPU / S0 Managed"),
+        describe_power_value(core_park, lambda value: f"{value}%"),
         "info", None)
 
-    boost_mode = ac_pwr.get("be337238-0d82-4146-a960-4f3749d470c7")
+    boost_mode = ac_pwr["be337238-0d82-4146-a960-4f3749d470c7"]
     add(c2, t("İşlemci Performans Artırma (Turbo Boost)", "Processor Performance Boost Mode"),
-        t("Agresif / Açık", "Aggressive / Enabled") if boost_mode in (2, None) else f"Mod={boost_mode}",
+        describe_power_value(boost_mode, lambda value: f"Mode index: {value}"),
         "info", None)
 
-    cool_pol = ac_pwr.get("94d3a615-a899-4ac5-ae2b-e4d8f634367f")
+    cool_pol = ac_pwr["94d3a615-a899-4ac5-ae2b-e4d8f634367f"]
     add(c2, t("Sistem Soğutma İlkesi (Prizde)", "System Cooling Policy (Plugged In)"),
-        t("Etkin (Tam Fan)", "Active (Full Fan)") if cool_pol in (1, None) else t("Pasif (Hız Kısma)", "Passive (Throttling)"),
+        describe_power_value(cool_pol, lambda value: (
+            t("Etkin", "Active") if value == 1 else
+            t("Pasif", "Passive") if value == 0 else
+            t(f"Değer: {value}", f"Value: {value}")
+        )),
         "info", None)
 
-    usb_susp = ac_pwr.get("48e6b7a6-50f5-4782-a5d4-53bb8f07e226")
+    usb_susp = ac_pwr["48e6b7a6-50f5-4782-a5d4-53bb8f07e226"]
     add(c2, t("USB Seçmeli Askıya Alma (Prizde)", "USB Selective Suspend (Plugged In)"),
-        t("Devre Dışı", "Disabled") if usb_susp in (0, None) else t("Etkin", "Enabled"),
+        describe_power_value(usb_susp, lambda value: (
+            t("Etkin", "Enabled") if value == 1 else
+            t("Devre dışı", "Disabled") if value == 0 else
+            t(f"Değer: {value}", f"Value: {value}")
+        )),
         "info", None)
 
-    w32_prio = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\PriorityControl", "Win32PrioritySeparation", 2)
+    w32_prio = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\PriorityControl", "Win32PrioritySeparation")
     add(c2, t("Ön Plan Uygulama Önceliği (Win32PrioritySeparation)", "Foreground Priority Separation"),
-        f"{w32_prio} (0x{w32_prio:X})", "info", None)
+        describe_registry_value(w32_prio, lambda value: f"{value} (0x{value:X})"), "info", None)
 
-    pwr_throt = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff", 0)
+    pwr_throt = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff")
     add(c2, t("Windows Güç Kısma (Power Throttling)", "Windows Power Throttling"),
-        t("Kapalı", "Disabled") if pwr_throt == 1 else t("Açık", "Enabled"),
+        describe_binary_registry_value(pwr_throt, enabled_value=0),
         "info", None)
 
-    sys_resp = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "SystemResponsiveness", 20)
+    sys_resp = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "SystemResponsiveness")
     add(c2, t("Multimedya Sistem Tepkiselliği", "Multimedia System Responsiveness"),
-        f"{sys_resp}%", "info", None)
+        describe_registry_value(sys_resp, lambda value: f"{value}%"), "info", None)
 
     # === 3. GAMING & MULTIMEDIA ===
     c3 = UI["cat_game"]
-    dvr = get_dword(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_Enabled", 1)
+    dvr = get_dword(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_Enabled")
+    dvr_known = dvr.state == "value" and dvr.value in (0, 1)
+    dvr_enabled = dvr_known and dvr.value == 1
     add(c3, t("Arka Plan GameDVR Kaydı", "Background GameDVR Recording"),
-        t("Kapalı", "Disabled") if dvr == 0 else t("Açık", "Enabled"), "ok" if dvr == 0 else "warn",
-        lambda: set_dword(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_Enabled", 0),
+        describe_binary_registry_value(dvr), "warn" if dvr_enabled else ("ok" if dvr_known else "info"),
+        lambda: set_dword(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_Enabled", 0)
+        if dvr_enabled else None,
         key="disable-gamedvr")
 
-    app_cap = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 1)
+    app_cap = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled")
+    app_cap_known = app_cap.state == "value" and app_cap.value in (0, 1)
+    app_cap_enabled = app_cap_known and app_cap.value == 1
     add(c3, t("Xbox Game Bar Yakalama Katmanı", "Xbox Game Bar Capture Overlay"),
-        t("Kapalı", "Disabled") if app_cap == 0 else t("Açık", "Enabled"), "ok" if app_cap == 0 else "warn",
-        lambda: set_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0),
+        describe_binary_registry_value(app_cap), "warn" if app_cap_enabled else ("ok" if app_cap_known else "info"),
+        lambda: set_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", 0)
+        if app_cap_enabled else None,
         key="disable-xbox-capture")
 
-    fse = get_dword(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_FSEBehaviorMode", 0)
+    fse = get_dword(winreg.HKEY_CURRENT_USER, r"System\GameConfigStore", "GameDVR_FSEBehaviorMode")
     add(c3, t("Tam Ekran İyileştirmeleri Politikası", "Fullscreen Optimizations Policy"),
-        t("Optimize Edilmiş", "Optimized") if fse == 2 else t("Varsayılan", "Default"), "info", None)
+        describe_registry_value(fse, lambda value: (
+            t("Optimize edilmiş", "Optimized") if value == 2 else
+            t("Varsayılan", "Default") if value == 0 else
+            t(f"Değer: {value}", f"Value: {value}")
+        )), "info", None)
 
     games_key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"
-    gpu_prio = get_dword(winreg.HKEY_LOCAL_MACHINE, games_key, "GPU Priority", 2)
+    gpu_prio = get_dword(winreg.HKEY_LOCAL_MACHINE, games_key, "GPU Priority")
     add(c3, t("MMCSS Oyun GPU Önceliği", "MMCSS Games GPU Priority"),
         str(gpu_prio), "info", None)
 
-    cpu_prio = get_dword(winreg.HKEY_LOCAL_MACHINE, games_key, "Priority", 2)
+    cpu_prio = get_dword(winreg.HKEY_LOCAL_MACHINE, games_key, "Priority")
     add(c3, t("MMCSS Oyun CPU Önceliği", "MMCSS Games CPU Priority"),
         str(cpu_prio), "info", None)
 
-    sched_cat = get_sz(winreg.HKEY_LOCAL_MACHINE, games_key, "Scheduling Category", "Medium")
+    sched_cat = get_sz(winreg.HKEY_LOCAL_MACHINE, games_key, "Scheduling Category")
     add(c3, t("MMCSS Zamanlama Kategorisi", "MMCSS Scheduling Category"),
-        sched_cat, "info", None)
+        str(sched_cat), "info", None)
 
-    sfio_prio = get_sz(winreg.HKEY_LOCAL_MACHINE, games_key, "SFIO Priority", "Normal")
+    sfio_prio = get_sz(winreg.HKEY_LOCAL_MACHINE, games_key, "SFIO Priority")
     add(c3, t("MMCSS Disk/Giriş Önceliği (SFIO)", "MMCSS I/O Priority (SFIO)"),
-        sfio_prio, "info", None)
+        str(sfio_prio), "info", None)
 
     # === 4. INPUT & TIMER LATENCY ===
     c4 = UI["cat_input"]
-    m_spd = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Mouse", "MouseSpeed", "1")
+    m_spd = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Mouse", "MouseSpeed")
 
     add(c4, t("Fare İvmesi (İşaretçi Hassasiyetini Artır)", "Mouse Acceleration (Enhance Pointer Precision)"),
-        t("Kapalı (1:1 Raw)", "Disabled (1:1 Raw)") if m_spd == "0" else t("Açık", "Enabled"),
+        describe_registry_value(m_spd, lambda value: (
+            t("Kapalı (1:1 Raw)", "Disabled (1:1 Raw)") if value == "0" else
+            t("Açık", "Enabled") if value == "1" else
+            t(f"Değer: {value}", f"Value: {value}")
+        )),
         "info", None)
 
-    m_q = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\mouclass\Parameters", "MouseDataQueueSize", 100)
+    m_q = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\mouclass\Parameters", "MouseDataQueueSize")
     add(c4, t("Fare Veri Kuyruğu Boyutu", "Mouse Data Queue Size"),
         str(m_q), "info", None)
 
-    k_q = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\kbdclass\Parameters", "KeyboardDataQueueSize", 100)
+    k_q = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\kbdclass\Parameters", "KeyboardDataQueueSize")
     add(c4, t("Klavye Veri Kuyruğu Boyutu", "Keyboard Data Queue Size"),
         str(k_q), "info", None)
 
-    sk_flags = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Accessibility\StickyKeys", "Flags", "510")
+    sk_flags = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Accessibility\StickyKeys", "Flags")
     add(c4, t("Yapışkan Tuşlar Kısayolu (5x Shift)", "Sticky Keys Shortcut (5x Shift)"),
-        t("Kapalı", "Disabled") if sk_flags == "506" else t("Aktif", "Active"), "info", None)
+        describe_registry_value(sk_flags, lambda value: (
+            t("Kapalı", "Disabled") if value == "506" else
+            t("Aktif", "Active") if value == "510" else
+            t(f"Değer: {value}", f"Value: {value}")
+        )), "info", None)
 
-    fk_flags = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Accessibility\Keyboard Response", "Flags", "126")
+    fk_flags = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Accessibility\Keyboard Response", "Flags")
     add(c4, t("Filtre Tuşlar Kısayolu (Sağ Shift)", "Filter Keys Shortcut (Right Shift)"),
-        t("Kapalı", "Disabled") if fk_flags == "122" else t("Aktif", "Active"), "info", None)
+        describe_registry_value(fk_flags, lambda value: (
+            t("Kapalı", "Disabled") if value == "122" else
+            t("Aktif", "Active") if value == "126" else
+            t(f"Değer: {value}", f"Value: {value}")
+        )), "info", None)
 
-    tk_flags = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Accessibility\ToggleKeys", "Flags", "62")
+    tk_flags = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Accessibility\ToggleKeys", "Flags")
     add(c4, t("Geçiş Tuşları Kısayolu (NumLock)", "Toggle Keys Shortcut (NumLock)"),
-        t("Kapalı", "Disabled") if tk_flags == "58" else t("Aktif", "Active"), "info", None)
+        describe_registry_value(tk_flags, lambda value: (
+            t("Kapalı", "Disabled") if value == "58" else
+            t("Aktif", "Active") if value == "62" else
+            t(f"Değer: {value}", f"Value: {value}")
+        )), "info", None)
 
-    t_res = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel", "GlobalTimerResolutionRequests", 0)
+    t_res = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\kernel", "GlobalTimerResolutionRequests")
     add(c4, t("Global Zamanlayıcı Çözünürlüğü (0.5ms/1ms)", "Global Timer Resolution Requests"),
-        t("Açık", "Enabled") if t_res == 1 else t("Varsayılan", "Default"), "info", None)
+        describe_registry_value(t_res, lambda value: (
+            t("Açık", "Enabled") if value == 1 else
+            t("Varsayılan", "Default") if value == 0 else
+            t(f"Değer: {value}", f"Value: {value}")
+        )), "info", None)
 
     bcd_out = run_cmd("bcdedit /enum {current}")
     dtick_off = bool(re.search(r"disabledynamictick\s+yes", bcd_out, re.I))
@@ -855,24 +1149,26 @@ def collect_checks():
         t("Devre Dışı", "Disabled") if nagle_ok else t("Varsayılan (Paket Bekletme Açık)", "Default (Packet Coalescing On)"),
         "info", None)
 
-    net_throt = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "NetworkThrottlingIndex", 10)
+    net_throt = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "NetworkThrottlingIndex")
     add(c5, t("Windows Ağ Kısma Sınırı (NetworkThrottlingIndex)", "Windows Network Throttling Index"),
-        t("Sınırsız", "Unlimited") if net_throt == 0xFFFFFFFF else str(net_throt),
+        describe_registry_value(net_throt, lambda value: (
+            t("Sınırsız", "Unlimited") if value == 0xFFFFFFFF else str(value)
+        )),
         "info", None)
 
-    do_mode = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Config", "DODownloadMode", 1)
+    do_mode = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\DeliveryOptimization\Config", "DODownloadMode")
     add(c5, t("Teslim İyileştirme P2P Bant Genişliği", "Delivery Optimization P2P Bandwidth"),
-        t("Kapalı", "Off") if do_mode == 0 else t("Aktif (Ping yapabilir)", "Active (May spike ping)"),
+        describe_registry_value(do_mode, lambda value: f"Mode index: {value}"),
         "info", None)
 
-    wifi_ps = ac_pwr.get("12bbebe6-58d6-4636-95bb-3217ef867c1a")
+    wifi_ps = ac_pwr["12bbebe6-58d6-4636-95bb-3217ef867c1a"]
     add(c5, t("Wi-Fi Bağdaştırıcısı Güç Tasarrufu (Prizde)", "Wi-Fi Adapter Power Saving (Plugged In)"),
-        t("Maksimum Performans", "Maximum Performance") if wifi_ps in (0, None) else t("Güç Tasarrufu Açık", "Power Saving Enabled"),
+        describe_power_value(wifi_ps, lambda value: f"Mode index: {value}"),
         "info", None)
 
-    dns_neg = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters", "MaxNegativeCacheTtl", 5)
+    dns_neg = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters", "MaxNegativeCacheTtl")
     add(c5, t("Negatif DNS Önbelleği Süresi", "Negative DNS Cache TTL"),
-        f"{dns_neg}s", "info", None)
+        describe_registry_value(dns_neg, lambda value: f"{value}s"), "info", None)
 
     eee_out = run_ps("Get-NetAdapterAdvancedProperty -RegistryKeyword '*EEE' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty RegistryValue")
     eee_on = "1" in eee_out
@@ -884,7 +1180,11 @@ def collect_checks():
     c6 = UI["cat_mem"]
     sysmain = get_service_start("SysMain")
     add(c6, t("SysMain (Superfetch) Hizmeti", "SysMain (Superfetch) Service"),
-        t("Devre Dışı", "Disabled") if sysmain == 4 else t("Aktif", "Active"),
+        describe_registry_value(sysmain, lambda value: (
+            t("Devre Dışı", "Disabled") if value == 4 else
+            t("Etkin/manuel", "Enabled/manual") if value in (2, 3) else
+            t(f"Başlangıç türü: {value}", f"Start type: {value}")
+        )),
         "info", None)
 
     la_out = run_cmd("fsutil behavior query disablelastaccess")
@@ -907,38 +1207,48 @@ def collect_checks():
         t("Artırılmış (2)", "Raised (2)") if mu_val == 2 else t("Varsayılan (1)", "Default (1)"),
         "info", None)
 
-    hib_boot = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled", 1)
+    hib_boot = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled")
     add(c6, t("Hızlı Başlatma (Fast Startup)", "Windows Fast Startup"),
-        t("Kapalı (Temiz Açılış)", "Disabled (Clean Boot)") if hib_boot == 0 else t("Açık", "Enabled"),
+        describe_binary_registry_value(hib_boot),
         "info", None)
 
-    ss_on = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy", "01", 0)
+    ss_on = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\StorageSense\Parameters\StoragePolicy", "01")
     add(c6, t("Akıllı Depolama (Storage Sense)", "Storage Sense Auto-Cleanup"),
-        t("Açık", "Enabled") if ss_on == 1 else t("Kapalı", "Disabled"),
+        describe_binary_registry_value(ss_on),
         "info", None)
 
-    hib_reg = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled", 1)
-    hib_exists = os.path.exists(r"C:\hiberfil.sys") and (hib_reg != 0)
-
+    hib_reg = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled")
+    if hib_reg.state == "value":
+        hib_status = t("Mevcut", "Present") if os.path.exists(r"C:\hiberfil.sys") and hib_reg.value != 0 else t("Kapalı", "Disabled")
+    else:
+        hib_status = registry_unknown_text(hib_reg)
     add(c6, t("Hazırda Bekletme Dosyası (hiberfil.sys)", "Hibernation File (hiberfil.sys)"),
-        t("Mevcut", "Present") if hib_exists else t("Kapalı", "Disabled"),
+        hib_status,
         "info", None)
 
     # === 7. DESKTOP & VISUAL EFFECTS ===
     c7 = UI["cat_ui"]
-    transp = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1)
+    transp = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency")
     add(c7, t("Windows Saydamlık Efektleri", "Windows Transparency Effects"),
-        t("Kapalı", "Disabled") if transp == 0 else t("Açık", "Enabled"),
+        describe_binary_registry_value(transp),
         "info", None)
 
-    vfx = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects", "VisualFXSetting", 0)
+    vfx = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects", "VisualFXSetting")
     add(c7, t("Görsel Efektler Performans Modu", "Visual Effects Performance Mode"),
-        t("En İyi Performans", "Best Performance") if vfx == 2 else t("Varsayılan / Görünüm", "Default / Appearance"),
+        describe_registry_value(vfx, lambda value: (
+            t("En İyi Performans", "Best Performance") if value == 2 else
+            t("Varsayılan / Görünüm", "Default / Appearance") if value in (0, 1) else
+            t(f"Değer: {value}", f"Value: {value}")
+        )),
         "info", None)
 
-    min_anim = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop\WindowMetrics", "MinAnimate", "1")
+    min_anim = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop\WindowMetrics", "MinAnimate")
     add(c7, t("Pencere Küçültme/Büyütme Animasyonu", "Window Minimize/Maximize Animation"),
-        t("Kapalı", "Disabled") if min_anim == "0" else t("Açık", "Enabled"),
+        describe_registry_value(min_anim, lambda value: (
+            t("Kapalı", "Disabled") if value == "0" else
+            t("Açık", "Enabled") if value == "1" else
+            t(f"Değer: {value}", f"Value: {value}")
+        )),
         "info", None)
 
     w_pkg = run_ps("(Get-AppxPackage *WebExperience*).Name")
@@ -948,55 +1258,86 @@ def collect_checks():
         t("Kaldırıldı / Kapalı", "Removed / Disabled") if widgets_off else t("Aktif", "Active"),
         "info", None)
 
-    menu_delay = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop", "MenuShowDelay", "400")
+    menu_delay = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop", "MenuShowDelay")
     add(c7, t("Menü Açılış Gecikmesi (MenuShowDelay)", "Menu Show Delay"),
-        f"{menu_delay} ms", "info", None)
+        describe_registry_value(menu_delay, lambda value: f"{value} ms"), "info", None)
 
-    drag_full = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop", "DragFullWindows", "1")
+    drag_full = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop", "DragFullWindows")
     add(c7, t("Pencere Sürüklerken İçerik Gösterimi", "Show Window Contents While Dragging"),
-        t("Kapalı", "Disabled") if drag_full == "0" else t("Açık", "Enabled"),
+        describe_registry_value(drag_full, lambda value: (
+            t("Kapalı", "Disabled") if value == "0" else
+            t("Açık", "Enabled") if value == "1" else
+            t(f"Değer: {value}", f"Value: {value}")
+        )),
         "info", None)
 
     # === 8. BACKGROUND, TELEMETRY & SECURITY ===
     c8 = UI["cat_bg"]
-    bg_apps = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", "GlobalUserDisabled", 0)
+    bg_apps = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications", "GlobalUserDisabled")
     add(c8, t("Arka Plan UWP/Mağaza Uygulamaları", "Background UWP/Store Apps"),
-        t("Kapalı", "Disabled") if bg_apps == 1 else t("Açık", "Enabled"),
+        describe_binary_registry_value(bg_apps, enabled_value=0),
         "info", None)
 
     diag = get_service_start("DiagTrack")
     add(c8, t("Telemetri Hizmeti (DiagTrack)", "Connected User Experiences & Telemetry (DiagTrack)"),
-        t("Devre Dışı", "Disabled") if diag == 4 else t("Aktif", "Active"),
+        describe_registry_value(diag, lambda value: (
+            t("Devre Dışı", "Disabled") if value == 4 else
+            t("Etkin/manuel", "Enabled/manual") if value in (2, 3) else
+            t(f"Başlangıç türü: {value}", f"Start type: {value}")
+        )),
         "info", None)
 
     wap = get_service_start("dmwappushservice")
     add(c8, t("WAP Push Mesaj Yönlendirme Hizmeti", "WAP Push Message Routing Service"),
-        t("Devre Dışı", "Disabled") if wap == 4 else t("Aktif", "Active"),
+        describe_registry_value(wap, lambda value: (
+            t("Devre Dışı", "Disabled") if value == 4 else
+            t("Etkin/manuel", "Enabled/manual") if value in (2, 3) else
+            t(f"Başlangıç türü: {value}", f"Start type: {value}")
+        )),
         "info", None)
 
     wer = get_service_start("WerSvc")
     add(c8, t("Windows Hata Raporlama Hizmeti (WerSvc)", "Windows Error Reporting Service (WerSvc)"),
-        t("Devre Dışı", "Disabled") if wer == 4 else t("Aktif", "Active"),
+        describe_registry_value(wer, lambda value: (
+            t("Devre Dışı", "Disabled") if value == 4 else
+            t("Etkin/manuel", "Enabled/manual") if value in (2, 3) else
+            t(f"Başlangıç türü: {value}", f"Start type: {value}")
+        )),
         "info", None)
 
     wsearch = get_service_start("WSearch")
     add(c8, t("Windows Arama Dizin Oluşturucu (WSearch)", "Windows Search Indexer (WSearch)"),
-        t("Devre Dışı", "Disabled") if wsearch == 4 else t("Aktif (Arka plan disk yükü)", "Active (Background disk load)"),
+        describe_registry_value(wsearch, lambda value: (
+            t("Devre Dışı", "Disabled") if value == 4 else
+            t("Etkin/manuel", "Enabled/manual") if value in (2, 3) else
+            t(f"Başlangıç türü: {value}", f"Start type: {value}")
+        )),
         "info", None)
 
-    tailored = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled", 1)
-    ad_id = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", 1)
+    tailored = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Privacy", "TailoredExperiencesWithDiagnosticDataEnabled")
+    ad_id = get_dword(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled")
 
+    privacy_status = (
+        t("Kapalı", "Disabled")
+        if tailored.state == "value" and ad_id.state == "value" and tailored.value == 0 and ad_id.value == 0
+        else t("Açık", "Enabled")
+        if tailored.state == "value" and ad_id.state == "value" and tailored.value == 1 and ad_id.value == 1
+        else t("Ayarlar kısmen veya tamamen bilinmiyor", "One or both values are unknown")
+        if tailored.state != "value" or ad_id.state != "value"
+        else t("Değerler: {0}, {1}".format(tailored.value, ad_id.value), "Values: {0}, {1}".format(tailored.value, ad_id.value))
+    )
     add(c8, t("Reklam Kimliği ve Tanılama Önerileri", "Advertising ID & Tailored Experiences"),
-        t("Kapalı", "Disabled") if (tailored == 0 and ad_id == 0) else t("Açık", "Enabled"),
-        "info", None)
+        privacy_status, "info", None)
 
-    vbs = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity", 0)
-    hvci = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled", 0)
-    vbs_on = (vbs == 1) or (hvci == 1)
+    vbs = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity")
+    hvci = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity", "Enabled")
 
     add(c8, t("VBS / Bellek Bütünlüğü (FACEIT/Vanguard kullanıyorsan seçme!)", "VBS / Memory Integrity (Skip if playing FACEIT/Valorant!)"),
-        t("Aktif (FPS düşürür)", "Active (Lowers FPS)") if vbs_on else t("Kapalı", "Disabled"),
+        t("Aktif", "Enabled")
+        if (vbs.state == "value" and vbs.value == 1) or (hvci.state == "value" and hvci.value == 1)
+        else t("Kapalı", "Disabled")
+        if vbs.state == "value" and hvci.state == "value" and vbs.value == 0 and hvci.value == 0
+        else t("Durum bilinmiyor", "Status unknown"),
         "info", None)
 
     st_cnt = run_ps("(Get-CimInstance Win32_StartupCommand).Count")

@@ -84,8 +84,8 @@ class SteamLibraryDetectionTests(unittest.TestCase):
             def read_value(root, path, name, default=None):
                 if (root == win_optimizer.winreg.HKEY_CURRENT_USER
                         and path == r"Software\Valve\Steam" and name == "SteamPath"):
-                    return steam_root
-                return default
+                    return win_optimizer.RegistryRead("value", steam_root, win_optimizer.winreg.REG_SZ)
+                return win_optimizer.RegistryRead("missing")
 
             get_value.side_effect = read_value
             self.assertEqual(win_optimizer.detect_cs2_path(), os.path.normpath(executable))

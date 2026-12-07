@@ -21,8 +21,8 @@ PROFILE_DESCRIPTIONS = {
     "default": "Hiçbir değişiklik seçmez." if IS_TURKISH else "Selects no changes.",
     "balanced": "Yalnızca arka plan GameDVR kaydını kapatmayı seçer." if IS_TURKISH
     else "Selects only background GameDVR recording disablement.",
-    "gaming": "Geri alınabilir Windows oyun ayarlarını ve algılanan CS2 GPU tercihini seçer." if IS_TURKISH
-    else "Selects reversible Windows gaming options and the detected CS2 GPU preference.",
+    "gaming": "İsteğe bağlı pencere/VRR tercihini, algılanan CS2 GPU tercihini ve yakalama ayarlarını seçer; performans artışı garanti değildir." if IS_TURKISH
+    else "Selects optional windowed/VRR preferences, the detected CS2 GPU preference, and capture settings; performance gains are not guaranteed.",
     "competitive": "CS2 GPU tercihi ve arka plan yakalama kapatma seçeneklerini seçer; ağ/zamanlayıcı hilesi uygulamaz." if IS_TURKISH
     else "Selects the CS2 GPU preference and capture disablement; applies no network or timer tweaks.",
     "cs2": "Yalnızca CS2 için harici GPU tercihini seçer." if IS_TURKISH
@@ -144,6 +144,14 @@ class OptimizerApp(tk.Tk):
             ),
             style="Card.TLabel",
         ).grid(row=2, column=0, columnspan=2, sticky="w", pady=(5, 0))
+        self.settings_help = ttk.Label(
+            profile_card,
+            text="",
+            style="Card.TLabel",
+            wraplength=1000,
+            justify="left",
+        )
+        self.settings_help.grid(row=3, column=0, columnspan=2, sticky="w", pady=(5, 0))
 
         settings_card = ttk.Frame(self.overview_tab, style="Card.TFrame", padding=12)
         settings_card.pack(fill="both", expand=True, pady=(0, 12))
@@ -342,6 +350,12 @@ class OptimizerApp(tk.Tk):
         selected = set(self.settings_tree.selection()) & fixable
         state = "normal" if selected and not self.busy else "disabled"
         self.apply_button.configure(state=state)
+        descriptions = [
+            self.items[int(index) - 1].get("description")
+            for index in self.settings_tree.selection()
+            if index.isdigit() and self.items[int(index) - 1].get("description")
+        ]
+        self.settings_help.configure(text="\n".join(descriptions))
 
     def apply_selected(self):
         selected = {
