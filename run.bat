@@ -1,9 +1,8 @@
 @echo off
 cd /d "%~dp0"
-net session >nul 2>&1
-if %errorlevel% neq 0 (
-    powershell -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
-    exit /b
+if /i "%~1"=="cli" (
+    python "%~dp0win_optimizer.py"
+) else (
+    python "%~dp0win_optimizer_gui.py"
 )
-python "%~dp0win_optimizer.py"
 pause

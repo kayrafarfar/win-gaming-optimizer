@@ -2,13 +2,13 @@
 
 [Türkçe Dokümantasyon (README.tr.md)](README.tr.md)
 
-A lightweight, zero-dependency, single-file Python CLI utility that audits **61 Windows 10/11 performance, latency, network, and gaming settings**, lets you apply fixes all at once or selectively by item number, automatically creates a Registry backup, and preserves your chosen tweaks across reboots.
+A zero-dependency Windows desktop app and CLI that audits **61 Windows 10/11 performance, latency, network, and gaming settings**. It detects basic hardware details, reports settings with uncertain or hardware-dependent effects without changing them, and supports profiles, selective application, and rollback of reversible registry changes.
 
 ## Features
 
 - **Zero External Dependencies:** Uses only the Python standard library (`ctypes`, `winreg`, `subprocess`, `json`, `re`).
 - **Auto Language Detection:** Automatically runs in **English** or **Turkish** based on your Windows UI language, or force a language with `--lang en` / `--lang tr`.
-- **61 Audited Tweaks Across 8 Categories:**
+- **61 Audited Settings Across 8 Categories:**
   1. **Display & GPU:** MUX/dGPU status, Refresh Rate, HAGS, Windowed Game Optimizations, VRR Optimization, MPO stutter fix, High-Performance GPU app assignments, Chrome Hardware Acceleration, TEMP & Shader Cache cleanup.
   2. **Power & CPU Management:** Power plan check, Min/Max Processor State, Core Parking, Turbo Boost mode, Cooling Policy, USB Selective Suspend, `Win32PrioritySeparation`, Power Throttling, System Responsiveness.
   3. **Gaming & Multimedia Priority:** Background GameDVR, Xbox Game Bar capture overlay, Fullscreen Optimizations policy, MMCSS GPU/CPU/SFIO priorities.
@@ -17,36 +17,61 @@ A lightweight, zero-dependency, single-file Python CLI utility that audits **61 
   6. **Storage, Memory & File System:** `SysMain` (Superfetch), NTFS Last Access timestamp, NTFS 8.3 short names, NTFS memory pool, Fast Startup, Storage Sense, Hibernation (`hiberfil.sys`).
   7. **Desktop & Visual Effects:** Transparency effects, Best Performance visual mode, Minimize/Maximize animations, Taskbar Widgets (WebView2), Menu Show Delay, Drag Full Windows.
   8. **Background Apps, Telemetry & Security:** Background UWP apps, `DiagTrack`, `dmwappushservice`, `WerSvc`, `WSearch`, Advertising ID, VBS / Memory Integrity (with anti-cheat warning for FACEIT/Valorant).
-- **Safe & Persistent:** Exports a `.reg` backup to your Desktop before making changes and registers a silent logon task (`WinOptimizer_Persist`) so OEM control centers cannot reset your applied tweaks.
+- **Hardware-aware reporting:** Shows CPU, GPU, RAM, Windows version, and searches Steam library folders for the CS2 executable.
+- **Reversible changes:** Saves exact prior registry values in `%LOCALAPPDATA%\WinOptimizer\changes.json`. Undo checks that the current value still matches the optimizer's applied value before restoring it.
+- **No forced startup behavior:** The tool does not create an elevated scheduled task or silently reapply settings after sign-in. The launcher no longer requests administrator access.
+- **Conservative defaults:** Power limits, core parking, USB suspend, MMCSS, Nagle/TCP, DNS, timer, security, service, and file-system changes are informational only because their benefits are workload-dependent, uncertain, or potentially disruptive.
+- **Profiles:** Default, Balanced, Gaming, Competitive Gaming, and CS2 preselect documented reversible settings. Nothing is changed until you click Apply; profiles do not force timer, network, CPU, or security tweaks.
+- **Performance comparison:** Captures system CPU and memory load before/after. Import PresentMon or CapFrameX CSV files to compare average FPS and average/P95 frame time; the app never invents or estimates frame data.
+- **Modern GUI and CLI:** `run.bat` launches the GUI; `run.bat cli` or `python win_optimizer.py` opens the command-line scanner.
+- **Optional single-file EXE:** Install the build dependency and run `build_exe.bat` to create `dist\WinGamingOptimizer.exe`.
+- **GPU guidance:** See [profiles/GPU_Ayarlari_Rehberi.md](profiles/GPU_Ayarlari_Rehberi.md) for per-game laptop GPU advice. Driver settings are not changed automatically.
 
 ## Quick Start
 
-1. **Option A (One-Click Launcher):** Double-click `run.bat` — it automatically requests Administrator privileges and launches the scanner.
-2. **Option B (Terminal):** Open Command Prompt or PowerShell **as Administrator** and run:
+1. **GUI:** Double-click `run.bat`.
+2. **CLI:** Run:
    ```bash
    python win_optimizer.py
    ```
+3. **Optional EXE build:** Install `requirements-build.txt`, then run `build_exe.bat` on Windows.
+
+### Profiles
+
+- **Default:** No changes selected.
+- **Balanced:** Selects background GameDVR recording disablement.
+- **Gaming:** Selects Windowed Game Optimizations, VRR, the detected CS2 high-performance GPU preference, and background capture disablement.
+- **Competitive Gaming:** Selects CS2 high-performance GPU preference and capture disablement; it avoids unverified network and timer tweaks.
+- **CS2:** Selects only the detected CS2 high-performance GPU preference.
+
+These are convenience presets, not promises of higher FPS. Review the selected rows and apply them explicitly.
+
+### Performance comparison
+
+Capture a 5-second system sample before and after applying a profile. For FPS and frame-time comparison, import matching PresentMon/CapFrameX CSV captures for both runs; the CSV must include an `Application` column and a supported frame-time column such as `MsBetweenDisplayChange` or `MsBetweenPresents`. Use the same game, scene, settings, and capture duration for a meaningful comparison.
 
 ### Interactive Selection Commands
 
 After scanning, enter one of the following:
-- `y` — Apply **all** fixable `[!]` optimizations and enable boot persistence.
+- `s` — Apply all currently available reversible settings.
 - `n` — Exit without making any changes.
 - `3-6-17` or `3, 6, 17-20` — Apply **only** the specified item numbers or ranges.
-- `r` — Remove the startup persistence task (`WinOptimizer_Persist`).
+- `u` — Review and undo one or all previous optimizer changes.
 
 ### CLI Flags
 
 ```bash
 python win_optimizer.py --lang en   # Force English UI
 python win_optimizer.py --lang tr   # Force Turkish UI
-python win_optimizer.py --silent    # Re-apply saved profile silently (used by Scheduled Task)
 ```
 
 ## Notes & Safety
 
-- **Anti-Cheat Compatibility:** If you play games requiring kernel-level anti-cheat with HVCI enabled (such as **FACEIT** or **Valorant**), skip the VBS / Memory Integrity tweak or keep Memory Integrity enabled in Windows Security.
-- **Restore Changes:** Double-click the `WinOptimizer_Backup_YYYYMMDD_HHMMSS.reg` file saved on your Desktop to restore user registry settings, and run the script with `r` to remove startup persistence.
+- **Legacy scheduled task:** Older versions may have created `WinOptimizer_Persist`. This version never applies settings silently; remove an old task from Windows Task Scheduler if one remains.
+- **Undo scope:** Rollback covers registry values changed through this tool. It cannot reverse actions performed separately by the older PowerShell scripts, deleted files, removed packages, or changes made by another application after optimization.
+- **Safety:** Keep VBS / Memory Integrity enabled unless you have a separate, well-understood reason to change it; anti-cheat compatibility can depend on these protections.
+- The supplied legacy PowerShell scripts are not executed or copied verbatim: they make untracked power, service, network, and cleanup changes. Only the GPU guidance and CS2 library detection were adapted.
+- **Benchmark interpretation:** CPU and memory samples describe whole-system load, not game-specific performance. FPS/frame-time results come only from the imported capture files.
 
 ## License
 
