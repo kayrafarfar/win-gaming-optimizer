@@ -8,6 +8,7 @@ import subprocess
 import sys
 import uuid
 import winreg
+from ctypes import wintypes
 
 os.system("")
 GREEN = "\033[92m"
@@ -77,14 +78,14 @@ UI = {
     "tr": {
         "title": "=== WINDOWS & OYUN PERFORMANS OPTİMİZASYON ARACI ===",
         "scanning": "Sistem ayarları taranıyor...",
-        "summary": "Özet -> Toplam: {total} | Optimum: {ok} | Düzeltilebilir [!]: {warn} | Bilgi [i]: {info}",
+        "summary": "Özet -> Denetim: {total} | Uygulanabilir değişiklik: {actionable} | Uyarı [!]: {warn} | Optimum: {ok} | Bilgi [i]: {info}",
         "no_fix": "Güvenle otomatik uygulanabilecek bir ayar bulunamadı.",
         "select_title": "Seçim Yapın:",
         "opt_y": "  s          -> Kullanılabilir, geri alınabilir ayarları uygula",
         "opt_n": "  n          -> Hiçbirini uygulama ve çık",
-        "opt_num": "  1-2-3      -> Sadece seçtiğin numaraları uygula (örn: 3-6-17 veya 3, 6, 17-20)",
+        "opt_num": "  sayılar    -> Seçilen ayarları uygula (örn: 3, 6, 17-20; aralık başlangıç-bitiş)",
         "opt_r": "  u          -> Önceki bir değişikliği geri al",
-        "prompt": "Seçiminiz (s / n / u / 1-2-3): ",
+        "prompt": "Seçiminiz (s / n / u / 3, 6, 17-20): ",
         "invalid": "[!] Geçersiz giriş.",
         "applying": "\nSeçilen {count} ayar uygulanıyor...\n",
         "applied": "[+] Uygulandı:",
@@ -104,14 +105,14 @@ UI = {
     "en": {
         "title": "=== WINDOWS & GAMING PERFORMANCE OPTIMIZER ===",
         "scanning": "Scanning system settings...",
-        "summary": "Summary -> Total: {total} | Optimal: {ok} | Fixable [!]: {warn} | Info [i]: {info}",
+        "summary": "Summary -> Checks: {total} | Actionable changes: {actionable} | Warnings [!]: {warn} | Optimal: {ok} | Info [i]: {info}",
         "no_fix": "No broadly safe automatic changes are available.",
         "select_title": "Choose Action:",
         "opt_y": "  s          -> Apply available, reversible settings",
         "opt_n": "  n          -> Apply none and exit",
-        "opt_num": "  1-2-3      -> Apply ONLY selected numbers (e.g. 3-6-17 or 3, 6, 17-20)",
+        "opt_num": "  numbers    -> Apply selected items (e.g. 3, 6, 17-20; ranges use start-end)",
         "opt_r": "  u          -> Undo a previous change",
-        "prompt": "Your choice (s / n / u / 1-2-3): ",
+        "prompt": "Your choice (s / n / u / 3, 6, 17-20): ",
         "invalid": "[!] Invalid input.",
         "applying": "\nApplying {count} selected setting(s)...\n",
         "applied": "[+] Applied:",
@@ -135,6 +136,24 @@ def t(tr_text, en_text):
     return tr_text if LANG == "tr" else en_text
 
 
+class CommandResult:
+    __slots__ = ("returncode", "stdout", "stderr", "error")
+
+    def __init__(self, returncode=None, stdout="", stderr="", error=None):
+        self.returncode = returncode
+        self.stdout = stdout.strip()
+        self.stderr = stderr.strip()
+        self.error = error
+
+    @property
+    def succeeded(self):
+        return self.returncode == 0 and self.error is None
+
+    @property
+    def failure_message(self):
+        return self.error or self.stderr or self.stdout or f"Process exited with code {self.returncode}"
+
+
 def run_cmd(cmd, check=False):
     try:
         p = subprocess.run(
@@ -145,34 +164,43 @@ def run_cmd(cmd, check=False):
             encoding="cp437",
             errors="replace",
             timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        if check and p.returncode != 0:
-            raise RuntimeError(p.stderr.strip() or f"Command failed with exit code {p.returncode}: {cmd}")
-        return p.stdout.strip()
+        result = CommandResult(p.returncode, p.stdout, p.stderr)
     except (OSError, subprocess.SubprocessError) as exc:
+        result = CommandResult(error=str(exc))
         if check:
-            raise RuntimeError(f"Could not run command: {cmd}") from exc
-        return ""
+            raise RuntimeError(f"Could not run command: {cmd}: {exc}") from exc
+    if check and not result.succeeded:
+        raise RuntimeError(result.failure_message)
+    return result
 
 
 def run_ps(cmd, check=False):
+    full_cmd = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$ProgressPreference = 'SilentlyContinue'; "
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        f"try {{ {cmd} }} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}"
+    )
     try:
-        full_cmd = f"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {cmd}"
         p = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", full_cmd],
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", full_cmd],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        if check and p.returncode != 0:
-            raise RuntimeError(p.stderr.strip() or f"PowerShell command failed with exit code {p.returncode}")
-        return p.stdout.strip()
+        result = CommandResult(p.returncode, p.stdout, p.stderr)
     except (OSError, subprocess.SubprocessError) as exc:
+        result = CommandResult(error=str(exc))
         if check:
-            raise RuntimeError(f"Could not run PowerShell command: {cmd}") from exc
-        return ""
+            raise RuntimeError(f"Could not run PowerShell command: {cmd}: {exc}") from exc
+    if check and not result.succeeded:
+        raise RuntimeError(result.failure_message)
+    return result
 
 
 class RegistryRead:
@@ -209,7 +237,7 @@ def get_dword(root, path, name):
 
 
 def set_dword(root, path, name, value):
-    tracked = record_registry_before(root, path, name)
+    tracked = record_registry_before(root, path, name, int(value), winreg.REG_DWORD)
     with winreg.CreateKey(root, path) as k:
         winreg.SetValueEx(k, name, 0, winreg.REG_DWORD, int(value))
     record_registry_after(tracked, root, path, name)
@@ -261,8 +289,10 @@ def describe_binary_registry_value(result, enabled_value=1):
     )
 
 
-def set_sz(root, path, name, value):
-    tracked = record_registry_before(root, path, name)
+def set_sz(root, path, name, value, expected_before=None):
+    tracked = record_registry_before(
+        root, path, name, str(value), winreg.REG_SZ, expected_before=expected_before
+    )
     with winreg.CreateKey(root, path) as k:
         winreg.SetValueEx(k, name, 0, winreg.REG_SZ, str(value))
     record_registry_after(tracked, root, path, name)
@@ -286,6 +316,18 @@ def _encode_registry_data(value):
     if isinstance(value, tuple):
         return {"type": "tuple", "value": list(value)}
     return value
+
+
+def _registry_state_from_read(result):
+    if result.state == "missing":
+        return {"exists": False}
+    if result.state != "value":
+        raise RuntimeError(f"Could not verify the current registry value: {result.error}")
+    return {
+        "exists": True,
+        "value": _encode_registry_data(result.value),
+        "type": result.value_type,
+    }
 
 
 def _decode_registry_data(value):
@@ -339,10 +381,20 @@ def _load_history():
     if not isinstance(history, dict) or history.get("version") != 1 or not isinstance(history.get("changes"), list):
         raise ValueError("Unsupported or invalid change history format.")
     for change in history["changes"]:
-        if (not isinstance(change, dict) or not isinstance(change.get("id"), int)
+        operation_id = change.get("id") if isinstance(change, dict) else None
+        valid_id = type(operation_id) is int
+        if isinstance(operation_id, str):
+            try:
+                valid_id = str(uuid.UUID(operation_id)) == operation_id
+            except ValueError:
+                valid_id = False
+        if (not isinstance(change, dict) or not valid_id
                 or not isinstance(change.get("name"), str) or not isinstance(change.get("created_at"), str)
                 or not isinstance(change.get("values"), list)):
             raise ValueError("Invalid change entry in undo history.")
+        status = change.get("status", "complete")
+        if not isinstance(status, str) or status not in {"in_progress", "needs_recovery", "complete"}:
+            raise ValueError("Invalid change status in undo history.")
         for entry in change["values"]:
             if (not isinstance(entry, dict) or not isinstance(entry.get("root"), str)
                     or not isinstance(entry.get("path"), str) or not isinstance(entry.get("name"), str)
@@ -358,21 +410,34 @@ def _load_history():
     return history
 
 
-def record_registry_before(root, path, name):
+def record_registry_before(root, path, name, expected_value, expected_type, expected_before=None):
     if ACTIVE_CHANGE is None or ACTIVE_ITEM is None:
         return None
     root_name = _registry_root_name(root)
     if not _is_restorable_registry_target(root_name, path, name):
         raise ValueError(f"Registry value is not enabled for reversible changes: {path}\\{name}")
+    before = _read_registry_state(root_name, path, name)
+    if expected_before is not None and before != expected_before:
+        raise RuntimeError("The registry value changed after it was read; no change was applied.")
     for entry in ACTIVE_ITEM["values"]:
         if entry["root"] == root_name and entry["path"] == path and entry["name"] == name:
+            entry["after"] = {
+                "exists": True,
+                "value": _encode_registry_data(expected_value),
+                "type": expected_type,
+            }
+            _save_history()
             return entry
     entry = {
         "root": root_name,
         "path": path,
         "name": name,
-        "before": _read_registry_state(root_name, path, name),
-        "after": None,
+        "before": before,
+        "after": {
+            "exists": True,
+            "value": _encode_registry_data(expected_value),
+            "type": expected_type,
+        },
     }
     ACTIVE_ITEM["values"].append(entry)
     _save_history()
@@ -393,6 +458,8 @@ def restore_registry_entry(entry):
     if entry["after"] is None:
         return _read_registry_state(entry["root"], entry["path"], entry["name"]) == entry["before"]
     current = _read_registry_state(entry["root"], entry["path"], entry["name"])
+    if current == entry["before"]:
+        return True
     if current != entry["after"]:
         return False
 
@@ -591,6 +658,16 @@ def merge_gpu_preferences(preferences, updates):
     return ";".join(merged) + (";" if merged else "")
 
 
+def apply_gpu_preference_updates(path, updates):
+    root = winreg.HKEY_CURRENT_USER
+    registry_path = r"Software\Microsoft\DirectX\UserGpuPreferences"
+    current = get_sz(root, registry_path, path)
+    expected_before = _registry_state_from_read(current)
+    preferences = current.value if current.state == "value" else ""
+    merged = merge_gpu_preferences(preferences, updates)
+    set_sz(root, registry_path, path, merged, expected_before=expected_before)
+
+
 def get_undo_entries():
     changes = _load_history()["changes"]
     return [
@@ -600,25 +677,34 @@ def get_undo_entries():
             "name": change["name"],
             "created_at": change["created_at"],
             "value_count": len(change["values"]),
+            "status": change.get("status", "complete"),
         }
         for display_id, change in enumerate(reversed(changes), 1)
     ]
 
 
-def begin_item_change(item_id, name):
+def begin_item_change(name):
     global ACTIVE_ITEM
     ACTIVE_ITEM = {
-        "id": item_id,
+        "id": str(uuid.uuid4()),
         "name": name,
         "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "status": "in_progress",
         "values": [],
     }
     ACTIVE_CHANGE["changes"].append(ACTIVE_ITEM)
-    _save_history()
+    try:
+        _save_history()
+    except Exception:
+        ACTIVE_CHANGE["changes"].remove(ACTIVE_ITEM)
+        ACTIVE_ITEM = None
+        raise
 
 
-def end_item_change():
+def end_item_change(status="complete"):
     global ACTIVE_ITEM
+    if ACTIVE_ITEM is not None:
+        ACTIVE_ITEM["status"] = status
     ACTIVE_ITEM = None
     _save_history()
 
@@ -638,19 +724,23 @@ def apply_selected(items, selected):
             results.append({"level": "info", "message": f"[{index}] {UI['not_fixable']} {item['name']}"})
             continue
         try:
-            begin_item_change(index, item["name"])
+            begin_item_change(item["name"])
         except (OSError, ValueError) as exc:
             results.append({"level": "error", "message": f"{t('Geri alma kaydı yazılamadı; sonraki ayarlar uygulanmadı:', 'Could not write undo journal; later settings were not applied:')} {exc}"})
             break
         try:
+            item_status = "in_progress"
             item["fix"]()
             if ACTIVE_ITEM["values"]:
+                item_status = "complete"
                 results.append({"level": "success", "message": f"[{index}] {UI['applied']} {item['name']}"})
             else:
                 ACTIVE_CHANGE["changes"].remove(ACTIVE_ITEM)
+                item_status = "complete"
                 results.append({"level": "info", "message": f"[{index}] {UI['not_fixable']} {item['name']}"})
         except Exception as exc:
             results.append({"level": "error", "message": f"[{index}] {UI['err']} {item['name']} ({exc})"})
+            item_status = "needs_recovery"
             restored = []
             for entry in reversed(ACTIVE_ITEM["values"]):
                 try:
@@ -666,7 +756,7 @@ def apply_selected(items, selected):
                 ACTIVE_CHANGE["changes"].remove(ACTIVE_ITEM)
         finally:
             try:
-                end_item_change()
+                end_item_change(item_status)
             except OSError as exc:
                 results.append({"level": "error", "message": f"{t('Geri alma kaydı güncellenemedi:', 'Could not update undo journal:')} {exc}"})
     return results
@@ -685,7 +775,11 @@ def rollback_history(selection=None, interactive=True):
     indexed = list(enumerate(reversed(changes), 1))
     if interactive:
         for display_id, change in indexed:
-            print(f"  {display_id}. [{change['id']}] {change['name']} ({change['created_at']})")
+            recovery_label = (
+                t(" - kurtarma gerekli", " - recovery needed")
+                if change.get("status") in {"in_progress", "needs_recovery"} else ""
+            )
+            print(f"  {display_id}. [{change['id']}] {change['name']} ({change['created_at']}){recovery_label}")
 
     if selection is None:
         if not interactive:
@@ -695,20 +789,27 @@ def rollback_history(selection=None, interactive=True):
         if not raw:
             return []
         if raw in ("all", "a", "hepsi", "tümü"):
-            chosen = {display_id for display_id, _ in indexed}
+            chosen = {change["id"] for _, change in indexed}
         else:
-            chosen, valid = parse_selection(raw, {display_id for display_id, _ in indexed},
-                                            {display_id for display_id, _ in indexed})
+            selected_numbers, valid = parse_selection(
+                raw, {display_id for display_id, _ in indexed},
+                {display_id for display_id, _ in indexed},
+            )
             if not valid:
                 if interactive:
                     print(f"{RED}{UI['invalid']}{RESET}")
                 return [{"level": "error", "message": UI["invalid"]}]
+            chosen = {
+                change["id"]
+                for display_id, change in indexed
+                if display_id in selected_numbers
+            }
     else:
-        chosen = selection
+        chosen = set(selection)
 
     results = []
     for display_id, change in indexed:
-        if display_id not in chosen:
+        if change["id"] not in chosen:
             continue
         unresolved = []
         restored = []
@@ -724,6 +825,7 @@ def rollback_history(selection=None, interactive=True):
         for entry in restored:
             change["values"].remove(entry)
         if unresolved:
+            change["status"] = "needs_recovery"
             results.append({"level": "warning", "message": f"[{display_id}] {t('Atlandı; mevcut değer değişmiş veya doğrulanamıyor:', 'Skipped; current value changed or cannot be verified:')} {', '.join(unresolved)}"})
         else:
             ACTIVE_CHANGE["changes"].remove(change)
@@ -737,6 +839,307 @@ def rollback_history(selection=None, interactive=True):
     return results
 
 
+def recover_interrupted_changes(interactive=False):
+    entries = get_undo_entries()
+    interrupted = {
+        entry["id"]
+        for entry in entries
+        if entry["status"] in {"in_progress", "needs_recovery"}
+    }
+    if not interrupted:
+        return [{"level": "info", "message": t("Yarım kalmış işlem bulunamadı.", "No interrupted operation found.")}]
+    return rollback_history(interrupted, interactive=interactive)
+
+
+def classify_gpu_device(device):
+    name = str(device.get("Name") or "").casefold()
+    adapter = str(device.get("AdapterCompatibility") or "").casefold()
+    pnp_id = str(device.get("PNPDeviceID") or "").casefold()
+    if "nvidia" in name or "nvidia" in adapter or "ven_10de" in pnp_id:
+        return "discrete"
+    if "intel" in name or "intel" in adapter or "ven_8086" in pnp_id:
+        if "arc" in name and re.search(r"\b[ab]\d{3}\b", name):
+            return "discrete"
+        if any(token in name for token in ("uhd", "iris", "xe graphics")):
+            return "integrated"
+        if "arc" in name:
+            if re.search(r"\b[ab]\s*\d{3,4}\b", name):
+                return "discrete"
+            return "unknown"
+        return "unknown"
+    if any(token in name or token in adapter for token in ("amd", "advanced micro devices")) or "ven_1002" in pnp_id:
+        if re.search(r"\brx\s*\d{3,4}\b", name):
+            return "discrete"
+        if (
+            "radeon(tm) graphics" in name
+            or "vega" in name
+            or re.search(r"\b\d{3,4}m\b", name)
+        ):
+            return "integrated"
+        return "unknown"
+    return "unknown"
+
+
+def parse_gpu_devices(output):
+    data = json.loads(output)
+    if data is None:
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+        raise ValueError("GPU query returned an unexpected data shape.")
+    return data
+
+
+def describe_gpu_devices(devices):
+    if not devices:
+        return t("GPU bağdaştırıcısı bildirilmedi", "No GPU adapters were reported")
+    classified = [(item, classify_gpu_device(item)) for item in devices]
+    has_integrated = any(kind == "integrated" for _, kind in classified)
+    has_discrete = any(kind == "discrete" for _, kind in classified)
+    if has_integrated and has_discrete:
+        headline = t("Hibrit GPU'lar algılandı", "Hybrid graphics detected")
+    elif has_discrete:
+        headline = t("Harici GPU algılandı; iGPU raporlanmadı", "Discrete GPU detected; no iGPU reported")
+    elif has_integrated:
+        headline = t("Entegre GPU algılandı", "Integrated GPU detected")
+    else:
+        headline = t("GPU rolü belirlenemedi", "GPU role could not be determined")
+    details = [
+        f"{item.get('Name') or t('Ad bilinmiyor', 'Unknown name')} "
+        f"({t('entegre', 'integrated') if kind == 'integrated' else t('harici', 'discrete') if kind == 'discrete' else t('rol bilinmiyor', 'role unknown')})"
+        for item, kind in classified
+    ]
+    return f"{headline}: {', '.join(details)}"
+
+
+class _POINTL(ctypes.Structure):
+    _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+
+class _DEVMODEW(ctypes.Structure):
+    _fields_ = [
+        ("dmDeviceName", wintypes.WCHAR * 32),
+        ("dmSpecVersion", wintypes.WORD),
+        ("dmDriverVersion", wintypes.WORD),
+        ("dmSize", wintypes.WORD),
+        ("dmDriverExtra", wintypes.WORD),
+        ("dmFields", wintypes.DWORD),
+        ("dmPosition", _POINTL),
+        ("dmDisplayOrientation", wintypes.DWORD),
+        ("dmDisplayFixedOutput", wintypes.DWORD),
+        ("dmColor", wintypes.SHORT),
+        ("dmDuplex", wintypes.SHORT),
+        ("dmYResolution", wintypes.SHORT),
+        ("dmTTOption", wintypes.SHORT),
+        ("dmCollate", wintypes.SHORT),
+        ("dmFormName", wintypes.WCHAR * 32),
+        ("dmLogPixels", wintypes.WORD),
+        ("dmBitsPerPel", wintypes.DWORD),
+        ("dmPelsWidth", wintypes.DWORD),
+        ("dmPelsHeight", wintypes.DWORD),
+        ("dmDisplayFlags", wintypes.DWORD),
+        ("dmDisplayFrequency", wintypes.DWORD),
+        ("dmICMMethod", wintypes.DWORD),
+        ("dmICMIntent", wintypes.DWORD),
+        ("dmMediaType", wintypes.DWORD),
+        ("dmDitherType", wintypes.DWORD),
+        ("dmReserved1", wintypes.DWORD),
+        ("dmReserved2", wintypes.DWORD),
+        ("dmPanningWidth", wintypes.DWORD),
+        ("dmPanningHeight", wintypes.DWORD),
+    ]
+
+
+class _DISPLAY_DEVICEW(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("DeviceName", wintypes.WCHAR * 32),
+        ("DeviceString", wintypes.WCHAR * 128),
+        ("StateFlags", wintypes.DWORD),
+        ("DeviceID", wintypes.WCHAR * 128),
+        ("DeviceKey", wintypes.WCHAR * 128),
+    ]
+
+
+def query_display_refresh_rates():
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        enum_devices = user32.EnumDisplayDevicesW
+        enum_devices.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(_DISPLAY_DEVICEW), wintypes.DWORD]
+        enum_devices.restype = wintypes.BOOL
+        enum_settings = user32.EnumDisplaySettingsW
+        enum_settings.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(_DEVMODEW)]
+        enum_settings.restype = wintypes.BOOL
+
+        displays = []
+        index = 0
+        while True:
+            device = _DISPLAY_DEVICEW()
+            device.cb = ctypes.sizeof(device)
+            if not enum_devices(None, index, ctypes.byref(device), 0):
+                break
+            index += 1
+            if not device.StateFlags & 0x1:
+                continue
+            mode = _DEVMODEW()
+            mode.dmSize = ctypes.sizeof(mode)
+            if enum_settings(device.DeviceName, 0xFFFFFFFF, ctypes.byref(mode)):
+                frequency = int(mode.dmDisplayFrequency)
+                if 20 <= frequency <= 1000:
+                    displays.append({"name": device.DeviceName, "refresh_hz": frequency})
+        if not displays:
+            return CommandResult(error="No active display modes could be read.")
+        return CommandResult(0, json.dumps(displays))
+    except (AttributeError, OSError, TypeError, ValueError, ctypes.ArgumentError) as exc:
+        return CommandResult(error=str(exc))
+
+
+def parse_dynamic_tick_output(output):
+    match = re.search(r"(?im)^\s*disabledynamictick\s+([^\s,;]+)", output)
+    if not match:
+        return None
+    value = match.group(1).strip().lower().rstrip(".")
+    if value in {"yes", "y", "true", "1", "evet", "ja", "oui", "sí", "si"}:
+        return True
+    if value in {"no", "n", "false", "0", "hayır", "hayir", "nein", "non"}:
+        return False
+    return None
+
+
+def describe_dynamic_tick(result):
+    if not result.succeeded:
+        return t("Bilinmiyor (komut başarısız)", "Unknown (command failed)") + f": {result.failure_message}"
+    disabled = parse_dynamic_tick_output(result.stdout)
+    if disabled is None:
+        return t("Durum bilinmiyor; ayar çıktıda bulunamadı", "Status unknown; setting not found in output")
+    return t("Devre dışı (BCD yapılandırması)", "Disabled (BCD configuration)") if disabled else t(
+        "Etkin (BCD yapılandırması)", "Enabled (BCD configuration)"
+    )
+
+
+def describe_ntfs_last_access(result):
+    if result.state != "value":
+        return registry_unknown_text(result)
+    mode = result.value & 0x3
+    labels = {
+        0: t("Kullanıcı yönetimli; güncellemeler açık", "User-managed; updates enabled"),
+        1: t("Kullanıcı yönetimli; güncellemeler kapalı", "User-managed; updates disabled"),
+        2: t("Sistem yönetimli; güncellemeler açık", "System-managed; updates enabled"),
+        3: t("Sistem yönetimli; güncellemeler kapalı", "System-managed; updates disabled"),
+    }
+    return labels[mode]
+
+
+def describe_ntfs_8dot3(result):
+    if result.state != "value":
+        return registry_unknown_text(result)
+    labels = {
+        0: t("Tüm birimlerde etkin", "Enabled on all volumes"),
+        1: t("Tüm birimlerde devre dışı", "Disabled on all volumes"),
+        2: t("Birim başına yapılandırma; birim durumu ayrıca belirlenmedi", "Per-volume configuration; volume state not queried"),
+        3: t("Sistem birimi dışında devre dışı", "Disabled except on the system volume"),
+    }
+    return labels.get(result.value, t(f"Bilinmeyen mod: {result.value}", f"Unknown mode: {result.value}"))
+
+
+def describe_ntfs_memory_usage(result):
+    if result.state != "value":
+        return registry_unknown_text(result)
+    if result.value == 1:
+        return t("Varsayılan (1)", "Default (1)")
+    if result.value == 2:
+        return t("Artırılmış (2)", "Increased (2)")
+    return t(f"Bilinmeyen değer: {result.value}", f"Unknown value: {result.value}")
+
+
+def parse_network_adapters(output):
+    data = json.loads(output)
+    if data is None:
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+        raise ValueError("Network adapter query returned an unexpected data shape.")
+    return data
+
+
+def describe_nagle_settings(adapters):
+    if not adapters:
+        return t("Etkin ağ bağdaştırıcısı bulunamadı", "No active network adapters found")
+    failures = []
+    details = []
+    fully_disabled = True
+    for adapter in adapters:
+        name = str(adapter.get("Name") or adapter.get("InterfaceGuid") or t("Bilinmeyen", "Unknown"))
+        ack = adapter["TcpAckFrequency"]
+        no_delay = adapter["TCPNoDelay"]
+        if ack.state == "error" or no_delay.state == "error":
+            failures.append(name)
+            fully_disabled = False
+            continue
+        if ack.state != "value" or no_delay.state != "value":
+            details.append(f"{name}: {t('değer eksik', 'value missing')}")
+            fully_disabled = False
+            continue
+        details.append(f"{name}: TcpAckFrequency={ack.value}, TCPNoDelay={no_delay.value}")
+        if ack.value != 1 or no_delay.value != 1:
+            fully_disabled = False
+    if failures:
+        return t(
+            "Kayıt değerleri okunamadı: " + ", ".join(failures),
+            "Could not read registry values: " + ", ".join(failures),
+        )
+    if fully_disabled:
+        return t(
+            "Her etkin bağdaştırıcıda TcpAckFrequency=1 ve TCPNoDelay=1",
+            "TcpAckFrequency=1 and TCPNoDelay=1 on every active adapter",
+        )
+    return t(
+        "Değerler (Nagle kapalı olduğu doğrulanmadı): " + "; ".join(details),
+        "Values (Nagle disablement not confirmed): " + "; ".join(details),
+    )
+
+
+def query_active_network_adapters():
+    command = (
+        "$adapters = @(Get-NetAdapter -ErrorAction Stop | "
+        "Where-Object { $_.Status -eq 'Up' } | "
+        "ForEach-Object { [PSCustomObject]@{Name=$_.Name; InterfaceGuid=$_.InterfaceGuid.ToString()} }); "
+        "ConvertTo-Json -InputObject $adapters -Compress"
+    )
+    result = run_ps(command)
+    if not result.succeeded:
+        return result, []
+    try:
+        return result, parse_network_adapters(result.stdout)
+    except (TypeError, ValueError) as exc:
+        return CommandResult(error=f"Invalid network adapter output: {exc}"), []
+
+
+def query_gpu_devices():
+    command = (
+        "$devices = @(Get-CimInstance Win32_VideoController -ErrorAction Stop | "
+        "Select-Object Name,AdapterCompatibility,PNPDeviceID); "
+        "ConvertTo-Json -InputObject $devices -Compress"
+    )
+    result = run_ps(command)
+    if not result.succeeded:
+        return result
+    try:
+        devices = parse_gpu_devices(result.stdout)
+    except (TypeError, ValueError) as exc:
+        return CommandResult(error=f"Invalid GPU query output: {exc}")
+    return CommandResult(0, json.dumps(devices))
+
+
+def query_widgets_presence():
+    return run_ps(
+        "$package = Get-AppxPackage -Name '*WebExperience*' -ErrorAction Stop; "
+        "if ($null -eq $package) { 'absent' } else { 'present' }"
+    )
+
+
 def detect_hardware_info():
     command = (
         "$cpu=(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name);"
@@ -747,15 +1150,24 @@ def detect_hardware_info():
         "[PSCustomObject]@{CPU=$cpu;GPU=$gpu;RAM_GB=$ram;Windows=$os.Caption;Build=$os.BuildNumber} "
         "| ConvertTo-Json -Compress"
     )
+    result = run_ps(command)
+    if not result.succeeded:
+        return {"error": result.failure_message}
     try:
-        info = json.loads(run_ps(command))
-    except (TypeError, ValueError):
-        return {}
-    return info if isinstance(info, dict) else {}
+        info = json.loads(result.stdout)
+    except (TypeError, ValueError) as exc:
+        return {"error": f"Invalid hardware query output: {exc}"}
+    if not isinstance(info, dict):
+        return {"error": "Hardware query returned an unexpected data shape."}
+    if not any(info.get(key) for key in ("CPU", "GPU", "RAM_GB", "Windows", "Build")):
+        return {"error": "Hardware query returned no system details."}
+    return info
 
 
 def detect_hardware_summary():
     info = detect_hardware_info()
+    if info.get("error"):
+        return [f"{t('Sistem bilgisi alınamadı', 'System information unavailable')}: {info['error']}"]
     if not info:
         return []
     return [
@@ -818,20 +1230,38 @@ def collect_checks():
 
     # === 1. DISPLAY & GPU ===
     c1 = UI["cat_gpu"]
-    gpus = run_ps("(Get-CimInstance Win32_VideoController).Name")
-    has_igpu = any(x in gpus for x in ("Intel", "Radeon(TM) Graphics"))
-    has_dgpu = any(x in gpus for x in ("NVIDIA", "RX "))
-    if has_dgpu and not has_igpu:
-        add(c1, t("MUX / Harici GPU Modu", "MUX / Discrete GPU Mode"), t("Sadece dGPU Aktif", "dGPU Only Active"), "ok")
-    elif has_dgpu and has_igpu:
-        add(c1, t("MUX / Harici GPU Modu", "MUX / Discrete GPU Mode"), t("Hibrit Mod (Control Center'dan dGPU seç)", "Hybrid Mode (Set dGPU in Control Center)"), "info")
+    gpu_result = query_gpu_devices()
+    gpu_devices = []
+    if gpu_result.succeeded:
+        try:
+            gpu_devices = parse_gpu_devices(gpu_result.stdout)
+            gpu_summary = describe_gpu_devices(gpu_devices)
+        except (TypeError, ValueError) as exc:
+            gpu_summary = t(f"GPU bilgisi çözümlenemedi: {exc}", f"Could not parse GPU information: {exc}")
     else:
-        add(c1, t("GPU Yapılandırması", "GPU Configuration"), gpus.replace("\n", " + ") or "N/A", "info")
+        gpu_summary = t("GPU bilgisi alınamadı", "GPU information unavailable") + f": {gpu_result.failure_message}"
+    has_dgpu = any(classify_gpu_device(device) == "discrete" for device in gpu_devices)
+    add(c1, t("GPU Yapılandırması", "GPU Configuration"), gpu_summary, "info")
 
-    hz_out = run_ps("(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty CurrentRefreshRate)")
-    hz_nums = [int(x) for x in hz_out.splitlines() if x.strip().isdigit()]
-    hz = hz_nums[-1] if hz_nums else 0
-    add(c1, t("Ekran Yenileme Hızı", "Display Refresh Rate"), f"{hz} Hz", "ok" if hz >= 120 else "info")
+    refresh_result = query_display_refresh_rates()
+    if refresh_result.succeeded:
+        try:
+            displays = json.loads(refresh_result.stdout)
+            if not isinstance(displays, list) or not displays or any(
+                not isinstance(display, dict)
+                or not isinstance(display.get("name"), str)
+                or not isinstance(display.get("refresh_hz"), int)
+                for display in displays
+            ):
+                raise ValueError("Unexpected display mode data.")
+            refresh_status = "; ".join(
+                f"{display['name']}: {display['refresh_hz']} Hz" for display in displays
+            )
+        except (TypeError, ValueError) as exc:
+            refresh_status = t(f"Ekran bilgisi çözümlenemedi: {exc}", f"Could not parse display information: {exc}")
+    else:
+        refresh_status = t("Yenileme hızı okunamadı", "Refresh rates unavailable") + f": {refresh_result.failure_message}"
+    add(c1, t("Etkin Ekran Yenileme Hızları", "Active Display Refresh Rates"), refresh_status, "info")
 
     hags = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode")
     add(c1, t("Donanım Hızlandırmalı GPU Zamanlaması (HAGS)", "Hardware-Accelerated GPU Scheduling (HAGS)"),
@@ -873,14 +1303,12 @@ def collect_checks():
             "Not explicitly configured: " + ", ".join(missing_preferences),
         )
         gpu_preferences_state = "warn"
-        gpu_preferences_fix = lambda: set_sz(
-            winreg.HKEY_CURRENT_USER,
-            r"Software\Microsoft\DirectX\UserGpuPreferences",
+        gpu_preferences_fix = lambda: apply_gpu_preference_updates(
             "DirectXUserGlobalGPUPreferences",
-            merge_gpu_preferences(
-                gpu_preferences_text,
-                {"SwapEffectUpgrade": "1", "VRROptimizeEnable": "1"},
-            ),
+            {
+                "SwapEffectUpgrade": "1",
+                "VRROptimizeEnable": "1",
+            },
         )
     add(
         c1,
@@ -923,12 +1351,8 @@ def collect_checks():
         else:
             cs2_status = t("Atanmış", "Assigned") if cs2_assigned else t("Atanmamış", "Not assigned")
             cs2_state = "ok" if cs2_assigned else "warn"
-            cs2_current = cs2_gpu_preference.value if cs2_gpu_preference.state == "value" else ""
-            cs2_fix = lambda: set_sz(
-                winreg.HKEY_CURRENT_USER,
-                r"Software\Microsoft\DirectX\UserGpuPreferences",
-                cs2_path,
-                merge_gpu_preferences(cs2_current, {"GpuPreference": "2"}),
+            cs2_fix = lambda: apply_gpu_preference_updates(
+                cs2_path, {"GpuPreference": "2"}
             )
         add(c1, t("CS2 Yüksek Performans GPU Tercihi", "CS2 High-Performance GPU Preference"),
             cs2_status, cs2_state, cs2_fix,
@@ -1128,26 +1552,30 @@ def collect_checks():
             t(f"Değer: {value}", f"Value: {value}")
         )), "info", None)
 
-    bcd_out = run_cmd("bcdedit /enum {current}")
-    dtick_off = bool(re.search(r"disabledynamictick\s+yes", bcd_out, re.I))
+    bcd_result = run_cmd("bcdedit /enum {current}")
     add(c4, t("Dinamik Zamanlayıcı Kesmesi (Dynamic Tick)", "Dynamic Tick Timer Interrupt"),
-        t("Devre Dışı (Düşük Gecikme)", "Disabled (Low Latency)") if dtick_off else t("Aktif", "Active"),
+        describe_dynamic_tick(bcd_result),
         "info", None)
 
     # === 5. NETWORK LATENCY ===
     c5 = UI["cat_net"]
-    nagle_out = run_ps(
-        "Get-NetAdapter | Where-Object {$_.Status -eq 'Up'} | ForEach-Object {"
-        "$p='HKLM:\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\Interfaces\\' + $_.InterfaceGuid;"
-        "Get-ItemProperty -Path $p -Name TcpAckFrequency -ErrorAction SilentlyContinue | Select-Object -ExpandProperty TcpAckFrequency"
-        "}"
-    )
-    nagle_vals = [x.strip() for x in nagle_out.splitlines() if x.strip().isdigit()]
-    nagle_ok = len(nagle_vals) > 0 and all(v == "1" for v in nagle_vals)
-
-    add(c5, t("Nagle Algoritması (TcpAckFrequency / TCPNoDelay)", "Nagle's Algorithm (TcpAckFrequency / TCPNoDelay)"),
-        t("Devre Dışı", "Disabled") if nagle_ok else t("Varsayılan (Paket Bekletme Açık)", "Default (Packet Coalescing On)"),
-        "info", None)
+    adapters_result, network_adapters = query_active_network_adapters()
+    if not adapters_result.succeeded:
+        nagle_status = t("Ağ bağdaştırıcıları okunamadı", "Could not read network adapters") + f": {adapters_result.failure_message}"
+    else:
+        for adapter in network_adapters:
+            guid = str(adapter.get("InterfaceGuid") or "").strip("{}")
+            try:
+                uuid.UUID(guid)
+                path = rf"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{{{guid}}}"
+                adapter["TcpAckFrequency"] = get_dword(winreg.HKEY_LOCAL_MACHINE, path, "TcpAckFrequency")
+                adapter["TCPNoDelay"] = get_dword(winreg.HKEY_LOCAL_MACHINE, path, "TCPNoDelay")
+            except ValueError:
+                adapter["TcpAckFrequency"] = RegistryRead("error", error="Invalid interface GUID")
+                adapter["TCPNoDelay"] = RegistryRead("error", error="Invalid interface GUID")
+        nagle_status = describe_nagle_settings(network_adapters)
+    add(c5, t("Nagle Ayarları (TcpAckFrequency / TCPNoDelay)", "Nagle Settings (TcpAckFrequency / TCPNoDelay)"),
+        nagle_status, "info", None)
 
     net_throt = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile", "NetworkThrottlingIndex")
     add(c5, t("Windows Ağ Kısma Sınırı (NetworkThrottlingIndex)", "Windows Network Throttling Index"),
@@ -1170,10 +1598,29 @@ def collect_checks():
     add(c5, t("Negatif DNS Önbelleği Süresi", "Negative DNS Cache TTL"),
         describe_registry_value(dns_neg, lambda value: f"{value}s"), "info", None)
 
-    eee_out = run_ps("Get-NetAdapterAdvancedProperty -RegistryKeyword '*EEE' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty RegistryValue")
-    eee_on = "1" in eee_out
+    eee_result = run_ps(
+        "$properties = @(Get-NetAdapterAdvancedProperty -RegistryKeyword '*EEE' -ErrorAction Stop | "
+        "Select-Object Name,RegistryValue,DisplayValue); "
+        "ConvertTo-Json -InputObject $properties -Compress"
+    )
+    if not eee_result.succeeded:
+        eee_status = t("EEE ayarları okunamadı", "EEE settings unavailable") + f": {eee_result.failure_message}"
+    else:
+        try:
+            eee_properties = parse_network_adapters(eee_result.stdout)
+            eee_status = (
+                t("Bağdaştırıcılarda EEE ayarı sunulmuyor", "Adapters do not expose an EEE setting")
+                if not eee_properties else
+                "; ".join(
+                    f"{item.get('Name') or t('Bilinmeyen', 'Unknown')}: "
+                    f"RegistryValue={item.get('RegistryValue')!r}, DisplayValue={item.get('DisplayValue')!r}"
+                    for item in eee_properties
+                )
+            )
+        except (TypeError, ValueError) as exc:
+            eee_status = t(f"EEE çıktısı çözümlenemedi: {exc}", f"Could not parse EEE output: {exc}")
     add(c5, t("Enerji Verimli Ethernet (EEE)", "Energy-Efficient Ethernet (EEE)"),
-        t("Aktif", "Enabled") if eee_on else t("Kapalı / Desteklenmiyor", "Disabled / N/A"),
+        eee_status,
         "info", None)
 
     # === 6. STORAGE & MEMORY ===
@@ -1187,24 +1634,31 @@ def collect_checks():
         )),
         "info", None)
 
-    la_out = run_cmd("fsutil behavior query disablelastaccess")
-    la_m = re.search(r"=\s*(\d+)", la_out)
-    la_val = int(la_m.group(1)) if la_m else 0
+    la_value = get_dword(
+        winreg.HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\FileSystem",
+        "NtfsDisableLastAccessUpdate",
+    )
     add(c6, t("NTFS Son Erişim Zaman Damgası", "NTFS Last Access Timestamp"),
-        t("Devre Dışı", "Disabled") if la_val in (1, 3) else t("Aktif", "Enabled"),
+        describe_ntfs_last_access(la_value),
         "info", None)
 
-    d83_out = run_cmd("fsutil 8dot3name query C:")
-    d83_off = "disabled" in d83_out.lower() or "1" in re.findall(r"state is:\s*(\d+)", d83_out.lower())
+    d83_mode = get_dword(
+        winreg.HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\FileSystem",
+        "NtfsDisable8dot3NameCreation",
+    )
     add(c6, t("NTFS 8.3 Kısa Dosya Adı Oluşturma", "NTFS 8.3 Short Filename Creation"),
-        t("Devre Dışı", "Disabled") if d83_off else t("Aktif", "Enabled"),
+        describe_ntfs_8dot3(d83_mode),
         "info", None)
 
-    mu_out = run_cmd("fsutil behavior query memoryusage")
-    mu_m = re.search(r"=\s*(\d+)", mu_out)
-    mu_val = int(mu_m.group(1)) if mu_m else 1
+    ntfs_memory = get_dword(
+        winreg.HKEY_LOCAL_MACHINE,
+        r"SYSTEM\CurrentControlSet\Control\FileSystem",
+        "NtfsMemoryUsage",
+    )
     add(c6, t("NTFS Dosya Sistemi Bellek Havuzu", "NTFS File System Memory Pool"),
-        t("Artırılmış (2)", "Raised (2)") if mu_val == 2 else t("Varsayılan (1)", "Default (1)"),
+        describe_ntfs_memory_usage(ntfs_memory),
         "info", None)
 
     hib_boot = get_dword(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled")
@@ -1251,11 +1705,17 @@ def collect_checks():
         )),
         "info", None)
 
-    w_pkg = run_ps("(Get-AppxPackage *WebExperience*).Name")
-    widgets_off = (w_pkg == "")
-
+    widgets_result = query_widgets_presence()
+    if not widgets_result.succeeded:
+        widgets_status = t("Widgets durumu alınamadı", "Could not read Widgets status") + f": {widgets_result.failure_message}"
+    elif widgets_result.stdout.casefold() == "present":
+        widgets_status = t("Geçerli kullanıcı için kurulu", "Installed for the current user")
+    elif widgets_result.stdout.casefold() == "absent":
+        widgets_status = t("Geçerli kullanıcı için kurulu değil", "Not installed for the current user")
+    else:
+        widgets_status = t("Widgets durumu bilinmiyor", "Widgets status unknown")
     add(c7, t("Görev Çubuğu Araçları (Widgets / WebView2)", "Taskbar Widgets (WebView2)"),
-        t("Kaldırıldı / Kapalı", "Removed / Disabled") if widgets_off else t("Aktif", "Active"),
+        widgets_status,
         "info", None)
 
     menu_delay = get_sz(winreg.HKEY_CURRENT_USER, r"Control Panel\Desktop", "MenuShowDelay")
@@ -1340,9 +1800,18 @@ def collect_checks():
         else t("Durum bilinmiyor", "Status unknown"),
         "info", None)
 
-    st_cnt = run_ps("(Get-CimInstance Win32_StartupCommand).Count")
+    startup_result = run_ps(
+        "$count = @(Get-CimInstance Win32_StartupCommand -ErrorAction Stop).Count; "
+        "[Console]::Out.Write($count)"
+    )
+    if not startup_result.succeeded:
+        startup_status = t("Başlangıç uygulaması sayısı okunamadı", "Could not read startup application count") + f": {startup_result.failure_message}"
+    elif startup_result.stdout.isdigit():
+        startup_status = f"{startup_result.stdout} " + t("uygulama", "apps")
+    else:
+        startup_status = t("Başlangıç sayısı geçersiz çıktı", "Invalid startup count output") + f": {startup_result.stdout!r}"
     add(c8, t("Başlangıç Uygulamaları Sayısı", "Startup Applications Count"),
-        f"{st_cnt or '?'} " + t("uygulama", "apps"), "info")
+        startup_status, "info")
 
     return items
 
@@ -1361,14 +1830,13 @@ def parse_selection(raw, all_ids, fixable_ids):
     chosen = []
     for tok in tokens:
         if "-" in tok:
-            parts = [p for p in tok.split("-") if p != ""]
-            if not parts or not all(p.isdigit() for p in parts):
+            parts = tok.split("-")
+            if len(parts) != 2 or not all(part.isdigit() for part in parts):
                 return [], False
-            nums = [int(p) for p in parts]
-            if len(nums) == 2 and nums[0] < nums[1]:
-                chosen.extend(range(nums[0], nums[1] + 1))
-            else:
-                chosen.extend(nums)
+            start, end = (int(part) for part in parts)
+            if start > end:
+                return [], False
+            chosen.extend(range(start, end + 1))
         elif tok.isdigit():
             chosen.append(int(tok))
         else:
@@ -1418,7 +1886,7 @@ def main():
         print(f"  {idx:2d}. {badge} {BOLD}{item['name']}{RESET} -> {item['status']}")
 
     print("\n" + "=" * 72)
-    print(f"{BOLD}{UI['summary'].format(total=len(items), ok=ok_cnt, warn=warn_cnt, info=info_cnt)}{RESET}")
+    print(f"{BOLD}{UI['summary'].format(total=len(items), actionable=len(fixable_ids), warn=warn_cnt, ok=ok_cnt, info=info_cnt)}{RESET}")
     print("=" * 72 + "\n")
 
     try:
