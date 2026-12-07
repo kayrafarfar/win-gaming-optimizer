@@ -41,6 +41,7 @@ class OptimizerApp(tk.Tk):
         self.title(_text("Windows Gaming Optimizer", "Windows Oyun Optimizasyonu"))
         self.geometry("1080x760")
         self.minsize(900, 640)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.configure(bg="#0b1220")
 
         self.items = []
@@ -56,6 +57,18 @@ class OptimizerApp(tk.Tk):
         self._load_saved_performance()
         self.refresh_scan()
         self.after(100, self._poll_jobs)
+
+    def _on_close(self):
+        if self.busy:
+            messagebox.showwarning(
+                _text("Operation in progress", "İşlem sürüyor"),
+                _text(
+                    "Wait for the current operation to finish before closing.",
+                    "Kapatmadan önce devam eden işlemin bitmesini bekleyin.",
+                ),
+            )
+            return
+        self.destroy()
 
     def _configure_style(self):
         style = ttk.Style(self)
@@ -285,15 +298,20 @@ class OptimizerApp(tk.Tk):
         self.status_label.configure(text=_text("Ready", "Hazır"))
         if operation == "scan":
             self.hardware, self.items = result
-            hardware_text = "  |  ".join(
-                str(self.hardware.get(key) or "N/A") for key in ("CPU", "GPU")
-            )
-            memory = self.hardware.get("RAM_GB")
-            windows = self.hardware.get("Windows") or "N/A"
-            build = self.hardware.get("Build")
-            self.hardware_label.configure(
-                text=f"{hardware_text}  |  {memory or 'N/A'} GB RAM  |  {windows} (build {build or 'N/A'})"
-            )
+            if self.hardware.get("error"):
+                self.hardware_label.configure(
+                    text=f"{_text('System information unavailable', 'Sistem bilgisi alınamadı')}: {self.hardware['error']}"
+                )
+            else:
+                hardware_text = "  |  ".join(
+                    str(self.hardware.get(key) or _text("Unknown", "Bilinmiyor")) for key in ("CPU", "GPU")
+                )
+                memory = self.hardware.get("RAM_GB")
+                windows = self.hardware.get("Windows") or _text("Unknown", "Bilinmiyor")
+                build = self.hardware.get("Build") or _text("Unknown", "Bilinmiyor")
+                self.hardware_label.configure(
+                    text=f"{hardware_text}  |  {memory or _text('Unknown', 'Bilinmiyor')} GB RAM  |  {windows} (build {build})"
+                )
             self._render_settings()
             self.refresh_history()
         elif operation == "apply":
@@ -302,6 +320,7 @@ class OptimizerApp(tk.Tk):
             messagebox.showinfo(_text("Apply results", "Uygulama sonucu"), "\n".join(lines) or _text("No settings selected.", "Ayar seçilmedi."))
         elif operation == "undo":
             self.refresh_history()
+            self.refresh_scan()
             messagebox.showinfo(_text("Undo results", "Geri alma sonucu"), "\n".join(item["message"] for item in result) or _text("No changes restored.", "Değişiklik geri alınmadı."))
         elif operation in ("before", "after"):
             data = getattr(self, f"performance_{operation}")
@@ -378,9 +397,14 @@ class OptimizerApp(tk.Tk):
             entries = win_optimizer.get_undo_entries()
             self.undo_entries = entries
             for entry in entries:
+                status = (
+                    _text(" | Recovery needed", " | Kurtarma gerekli")
+                    if entry["status"] in ("in_progress", "needs_recovery") else ""
+                )
                 self.history_list.insert(
                     "end",
-                    f"#{entry['display_id']} | {entry['name']} | {entry['created_at']} | {entry['value_count']} value(s)",
+                    f"#{entry['display_id']} | {entry['name']} | {entry['created_at']} | "
+                    f"{entry['value_count']} value(s){status}",
                 )
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             self.undo_entries = []
@@ -391,13 +415,13 @@ class OptimizerApp(tk.Tk):
         if not selected:
             messagebox.showinfo(_text("Nothing selected", "Seçim yok"), _text("Select one or more history entries.", "Geri alma geçmişinden bir veya daha fazla kayıt seçin."))
             return
-        ids = {self.undo_entries[index]["display_id"] for index in selected}
+        ids = {self.undo_entries[index]["id"] for index in selected}
         self._start_worker("undo", lambda: win_optimizer.rollback_history(ids, interactive=False))
 
     def undo_all(self):
         if not self.undo_entries:
             return
-        ids = {entry["display_id"] for entry in self.undo_entries}
+        ids = {entry["id"] for entry in self.undo_entries}
         self._start_worker("undo", lambda: win_optimizer.rollback_history(ids, interactive=False))
 
     def capture_system(self, which):

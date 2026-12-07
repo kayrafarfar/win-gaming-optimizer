@@ -2,21 +2,21 @@
 
 [Türkçe Dokümantasyon (README.tr.md)](README.tr.md)
 
-A zero-dependency Windows desktop app and CLI that audits **61 Windows 10/11 performance, latency, network, and gaming settings**. It detects basic hardware details, reports settings with uncertain or hardware-dependent effects without changing them, and supports profiles, selective application, and rollback of reversible registry changes.
+A zero-dependency Windows desktop app and CLI that audits **61 Windows 10/11 performance, latency, network, and gaming settings**. An audit check is not necessarily an optimization: only rows marked selectable have an available reversible change, and that count varies with the detected system state. The app detects basic hardware details, reports settings with uncertain or hardware-dependent effects without changing them, and supports profiles, selective application, and rollback of reversible registry changes.
 
 ## Features
 
 - **Zero External Dependencies:** Uses only the Python standard library (`ctypes`, `winreg`, `subprocess`, `json`, `re`).
 - **Auto Language Detection:** Automatically runs in **English** or **Turkish** based on your Windows UI language, or force a language with `--lang en` / `--lang tr`.
-- **61 Audited Settings Across 8 Categories:**
-  1. **Display & GPU:** MUX/dGPU status, Refresh Rate, HAGS, combined Windowed Game / VRR preferences, MPO status, High-Performance GPU app assignments, Chrome Hardware Acceleration, TEMP & Shader Cache cleanup.
+- **61 Audit Checks Across 8 Categories:** These are diagnostic checks; only the currently applicable, explicitly selected rows are changeable. The number of actionable changes is smaller and varies by system.
+  1. **Display & GPU:** MUX/dGPU status, refresh rates, HAGS, combined Windowed Game / VRR preferences, MPO status, High-Performance GPU app assignments, Chrome Hardware Acceleration, TEMP and shader-cache size.
   2. **Power & CPU Management:** Power plan check, Min/Max Processor State, Core Parking, Turbo Boost mode, Cooling Policy, USB Selective Suspend, `Win32PrioritySeparation`, Power Throttling, System Responsiveness.
   3. **Gaming & Multimedia Priority:** Background GameDVR, Xbox Game Bar capture overlay, Fullscreen Optimizations policy, MMCSS GPU/CPU/SFIO priorities.
-  4. **Mouse, Keyboard & Input Latency:** 1:1 Raw Mouse input (disables pointer acceleration), Mouse & Keyboard data queue sizes, Sticky/Filter/Toggle Keys hotkeys, Global Timer Resolution (`0.5ms/1ms`), Dynamic Tick disable.
-  5. **Network & Online Latency:** Nagle's Algorithm (`TcpAckFrequency` / `TCPNoDelay`), `NetworkThrottlingIndex`, Delivery Optimization P2P disable, Wi-Fi power saving disable, Negative DNS Cache TTL, Energy-Efficient Ethernet (EEE).
-  6. **Storage, Memory & File System:** `SysMain` (Superfetch), NTFS Last Access timestamp, NTFS 8.3 short names, NTFS memory pool, Fast Startup, Storage Sense, Hibernation (`hiberfil.sys`).
+  4. **Mouse, Keyboard & Input Latency:** Mouse acceleration state, Mouse & Keyboard data queue sizes, Sticky/Filter/Toggle Keys hotkeys, Global Timer Resolution request status (`0.5ms/1ms`), Dynamic Tick boot configuration.
+  5. **Network & Online Latency:** Nagle-related registry values (`TcpAckFrequency` / `TCPNoDelay`), `NetworkThrottlingIndex`, Delivery Optimization P2P mode, Wi-Fi power-saving mode, Negative DNS Cache TTL, Energy-Efficient Ethernet (EEE).
+  6. **Storage, Memory & File System:** `SysMain` (Superfetch), NTFS Last Access timestamp, NTFS 8.3 short names, NTFS memory pool, Fast Startup, Storage Sense, Hibernation (`hiberfil.sys`) status.
   7. **Desktop & Visual Effects:** Transparency effects, Best Performance visual mode, Minimize/Maximize animations, Taskbar Widgets (WebView2), Menu Show Delay, Drag Full Windows.
-  8. **Background Apps, Telemetry & Security:** Background UWP apps, `DiagTrack`, `dmwappushservice`, `WerSvc`, `WSearch`, Advertising ID, VBS / Memory Integrity (with anti-cheat warning for FACEIT/Valorant).
+  8. **Background Apps, Telemetry & Security:** Background UWP app setting, `DiagTrack`, `dmwappushservice`, `WerSvc`, `WSearch`, Advertising ID, VBS / Memory Integrity (with anti-cheat warning for FACEIT/Valorant).
 - **Hardware-aware reporting:** Shows CPU, GPU, RAM, Windows version, and searches Steam library folders for the CS2 executable.
 - **Locale-independent power checks:** Reads active power-plan GUIDs and AC values through the Windows Power Profile API instead of parsing localized `powercfg` output. Registry read errors, missing values, and actual values are reported separately.
 - **Reversible changes:** Saves exact prior registry values in `%LOCALAPPDATA%\WinOptimizer\changes.json`. Undo checks that the current value still matches the optimizer's applied value before restoring it.
@@ -56,7 +56,7 @@ Capture a 5-second system sample before and after applying a profile. For FPS an
 After scanning, enter one of the following:
 - `s` — Apply all currently available reversible settings.
 - `n` — Exit without making any changes.
-- `3-6-17` or `3, 6, 17-20` — Apply **only** the specified item numbers or ranges.
+- `3, 6, 17-20` — Apply **only** the specified item numbers or ranges.
 - `u` — Review and undo one or all previous optimizer changes.
 
 ### CLI Flags
@@ -68,10 +68,9 @@ python win_optimizer.py --lang tr   # Force Turkish UI
 
 ## Notes & Safety
 
-- **Startup task:** Current versions never create or re-create `WinOptimizer_Persist` or silently reapply settings. An existing task from an older version is not removed automatically; review and remove it in Windows Task Scheduler if present.
-- **Undo scope:** Rollback covers registry values changed through this tool. It cannot reverse actions performed separately by the older PowerShell scripts, deleted files, removed packages, or changes made by another application after optimization.
+- **Startup behavior:** Settings are never applied automatically at sign-in; changes require explicit user selection.
+- **Undo scope:** Rollback covers allowlisted registry values changed through this tool. It does not reverse deleted files or packages, or changes made by another application after optimization.
 - **Safety:** Keep VBS / Memory Integrity enabled unless you have a separate, well-understood reason to change it; anti-cheat compatibility can depend on these protections.
-- The supplied legacy PowerShell scripts are not executed or copied verbatim: they make untracked power, service, network, and cleanup changes. Only the GPU guidance and CS2 library detection were adapted.
 - **Benchmark interpretation:** CPU and memory samples describe whole-system load, not game-specific performance. FPS/frame-time results come only from the imported capture files.
 
 ## License

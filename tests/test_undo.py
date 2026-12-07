@@ -62,6 +62,12 @@ class CommandErrorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "access denied"):
             win_optimizer.run_cmd("example command", check=True)
 
+    def test_command_failure_message_uses_stdout_when_cli_reports_errors_there(self):
+        result = win_optimizer.CommandResult(1, "localized command failure")
+
+        self.assertFalse(result.succeeded)
+        self.assertEqual(result.failure_message, "localized command failure")
+
 
 class SteamLibraryDetectionTests(unittest.TestCase):
     @patch.object(win_optimizer, "get_sz")
